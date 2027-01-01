@@ -247,8 +247,15 @@ function step(dt){
  const exitDrive=upper*driveUp*Math.max(0,turn)*pace*.55;
  const free=exitDrive+push*(1-(cross>0?upper*.69*(1-driveUp):lower*.65))+recovery-lipLoad-launch*.95;
  const bore=clamp((-2.45-d)*2.2,-4.7,4.7)+push*.39;
- const across=free+(bore-free)*carry*(1-.93*driveUp);
- rail+=(across-rail)*(1-Math.exp(-dt*(8-2*pressure)));
+ const baseline=free+(bore-free)*carry*(1-.93*driveUp);
+ // The front of a broken wave absorbs an incoming rail and carries it shoreward.
+ // Ease out for a committed climb. Countersteering back toward shore keeps the catch.
+ const commit=clamp((cross-.79)/.14,0,1)*driveUp*clamp(1+turn*3,0,1);
+ const impact=d<0?carry*(2-carry)*(1-commit):0;
+ const surge=clamp((-2.65-d)*2.5,-5,4)+push*.16;
+ const across=baseline+(surge-baseline)*impact;
+ rail+=(across-rail)*(1-Math.exp(-dt*(8-2*pressure+impact*(rail>0?10:3))));
+ if(!stall)pace+=Math.max(0,3.6-pace)*(1-Math.exp(-dt*impact*2.3));
  const old=crest(x);
  // Apply the trim speed only to alongshore travel. Leave V15's rail
  // momentum, pump impulse, steering and cross-face velocity intact.
@@ -1072,16 +1079,12 @@ function lightScene(){
 // Low resolution planar reflection, reprojected as the camera moves.
 const mirror=new T.PerspectiveCamera(),reflection=new T.WebGLRenderTarget(512,288);
 uniforms.mirrorMap={value:reflection.texture};uniforms.mirrorVP={value:new T.Matrix4()};
-let reflectedAt=-10,previousView=-1;
-const lastRotation=new T.Quaternion(),lastPosition=new T.Vector3();
+const reflectedAim=new T.Vector3();
 uniforms.boardPose={value:new T.Vector4()};
 function reflectCoast(tide){
- if(time-reflectedAt<.14&&previousView===view&&!renderer.shadowMap.needsUpdate
-    &&lastRotation.angleTo(camera.quaternion)<.14&&lastPosition.distanceToSquared(camera.position)<1.44)return;
- lastRotation.copy(camera.quaternion);lastPosition.copy(camera.position);
- reflectedAt=time;previousView=view;
+ // Sample the same pose as the main pass, even on small camera movements.
  mirror.position.copy(camera.position);mirror.position.y=2*tide-camera.position.y;
- const aim=camera.getWorldDirection(new T.Vector3());aim.y*=-1;
+ const aim=camera.getWorldDirection(reflectedAim);aim.y*=-1;
  mirror.up.set(0,1,0).applyQuaternion(camera.quaternion);mirror.up.y*=-1;
  mirror.lookAt(aim.add(mirror.position));
  mirror.aspect=camera.aspect;mirror.fov=Math.min(125,camera.fov+20);
@@ -1367,34 +1370,79 @@ const mist=document.createElement('canvas');mist.width=mist.height=32;
  drop.addColorStop(0,'#fff');drop.addColorStop(.44,'#ffffffe0');drop.addColorStop(1,'#ffffff00');
  brush.fillStyle=drop;brush.fillRect(0,0,32,32);
  let spray=new T.Points(trail,new T.PointsMaterial({map:new T.CanvasTexture(mist),color:0xf2ffff,size:.046,depthWrite:false,transparent:true,opacity:.75}));spray.frustumCulled=false;scene.add(spray);
-// Droplets detach in world space, so a change of rail leaves the fan behind.
-const flecks=new Float32Array(420*3), plume=new T.BufferGeometry();
-plume.setAttribute('position',new T.BufferAttribute(flecks,3));
-const scatter=new T.Points(plume,new T.PointsMaterial({map:spray.material.map,color:0xf4ffff,size:.052,transparent:true,opacity:.82,depthWrite:false}));
+// A rotating tail sweeps out a sheet. Each droplet keeps its own release velocity.
+const capacity=7200,plume=new T.BufferGeometry();
+const flecks=new Float32Array(capacity*3),motion=new Float32Array(capacity*3);
+const life=new Float32Array(capacity),detail=new Float32Array(capacity*2);
+plume.setAttribute('position',new T.BufferAttribute(flecks,3).setUsage(T.DynamicDrawUsage));
+plume.setAttribute('grain',new T.BufferAttribute(detail,2).setUsage(T.DynamicDrawUsage));
+const scatter=new T.Points(plume,new T.ShaderMaterial({
+ transparent:true,depthWrite:false,
+ uniforms:{heightPx:{value:1}},
+ vertexShader:`attribute vec2 grain; uniform float heightPx; varying float opacity;
+ void main(){
+  vec4 eye=modelViewMatrix*vec4(position,1.);
+  gl_Position=projectionMatrix*eye;
+  float size=grain.x*heightPx*projectionMatrix[1][1]/max(.3,-eye.z);
+  float farView=smoothstep(5.,10.,-eye.z);
+  gl_PointSize=clamp(size*(1.+farView*.65),1.+.85*farView,20.);
+  opacity=grain.y*min(1.,size*(1.+2.*farView))*smoothstep(.65,2.65,-eye.z);
+ }`,
+ fragmentShader:`varying float opacity;
+ void main(){
+  float r=length(gl_PointCoord-.5);
+  gl_FragColor=vec4(.93,.985,1.,opacity*(1.-smoothstep(.08,.5,r)));
+ }`
+}));
 scatter.frustumCulled=false;scene.add(scatter);
-let airborne=[],emission=0;
+let airborne=0,emission=0;
+const previousTail=new T.Vector3();
 function lipSpray(dt,tail,course,d){
- if(mode==='ready'||phase==='paddle'){airborne.length=0;emission=0}
  const live=mode==='play'?dt:0;
+ if(mode==='ready'||phase==='paddle'){airborne=emission=0}
  const smooth=T.MathUtils.smoothstep;
- const force=rise*smooth(d,-2.45,-.81)*smooth(Math.abs(turn),.29,.88)
-   *smooth(pace,2,6)*smooth(localWave(x),.25,.8)*(1-pressure);
- emission+=live*force*680;
- const dir=-Math.sign(turn);
+ const bite=smooth(Math.abs(turn),.28,.86)*smooth(Math.abs(spin),.35,1.95);
+ const force=rise*smooth(d,-2.8,-.92)*Math.max(bite,pressure)
+   *smooth(pace,1.8,6)*smooth(localWave(x),.25,.8);
+ const dir=-Math.sign(spin||turn);
+ emission+=live*force*9700;
+ const travel=movement*speed(),random=Math.random;
  while(emission>=1){
   emission--;
-  if(airborne.length>=420)continue;
-  const across=dir*(1.1+Math.random()*3.25),back=1.3+Math.random()*2.6;
-  airborne.push({p:tail.clone(),v:new T.Vector3(-back*cos(course)-across*sin(course),
-   1.25+Math.random()*2.95,across*cos(course)-back*sin(course)),life:.37+Math.random()*.4});
+  if(airborne>=capacity)continue;
+  const i=airborne++,j=3*i;
+  const t=random(),arc=course-spin*live*t;
+  const strength=(.44+.56*Math.sqrt(force))*(.58+.44*Math.sqrt(random()));
+  const angle=.83+random()*.7;
+  const side=dir*7.3*strength*cos(angle),back=(1.26+random()*.95)*strength;
+  flecks[j]=tail.x+t*(previousTail.x-tail.x)+.12*(random()-.5);
+  flecks[j+1]=tail.y+.08+random()*.08;
+  flecks[j+2]=tail.z+t*(previousTail.z-tail.z);
+  motion[j]=-back*cos(arc)-side*sin(arc)+pace*.28*cos(arc);
+  motion[j+1]=7.4*strength*sin(angle);
+  motion[j+2]=side*cos(arc)-back*sin(arc)-travel*.95;
+  life[i]=.52+strength*.61+random()*.27;
+  detail[2*i]=random()<.21?.042+.042*random():.004+.010*random();
  }
+ previousTail.copy(tail);
  let n=0;
- for(const drop of airborne){
-  drop.life-=live;if(drop.life<=0)continue;
-  drop.v.y-=9.81*live;drop.p.addScaledVector(drop.v,live);
-  drop.p.toArray(flecks,n*3);airborne[n++]=drop;
+ for(let i=0;i<airborne;i++){
+  const remaining=life[i]-live;
+  if(remaining<=0)continue;
+  const j=i*3,k=n*3;
+  life[n]=remaining;
+  motion[j+1]-=9.81*live;
+  for(let a=0;a<3;a++){
+   motion[k+a]=motion[j+a];
+   flecks[k+a]=flecks[j+a]+motion[k+a]*live;
+  }
+  const radius=detail[2*n]=detail[2*i];
+  detail[2*n+1]=(radius>.04?.21:.87)*smooth(remaining,0,.38);
+  n++;
  }
- airborne.length=n;plume.setDrawRange(0,n);plume.attributes.position.needsUpdate=true;
+ airborne=n;plume.setDrawRange(0,n);
+ scatter.material.uniforms.heightPx.value=renderer.domElement.height*.5;
+ if(n)for(const attr of Object.values(plume.attributes))attr.needsUpdate=true;
 }
 function highTrim(h,a){return h*Math.max(0,cos(a))}
 function frame(dt){
@@ -1447,17 +1495,15 @@ function frame(dt){
  body.position.y=.055;
  const tail=board.localToWorld(new T.Vector3(.72,.02,0));
  lipSpray(dt,tail,course,d);
- // Spray fans out along earlier tail directions, then falls under gravity.
- const count=300+Math.round(1200*throwPower);
- trail.setDrawRange(0,count);
- spray.material.size=(view===1?.022:.051)+.045*throwPower;
- for(let i=0;i<count;i++){
+ // Only the low continuous wake is attached to the deck.
+ trail.setDrawRange(0,300);
+ spray.material.size=view===1?.022:.051;
+ for(let i=0;i<300;i++){
   const a=(i*.6180339+time*1.65)%1,flight=.61*a;
-  const fan=i>=300?throwPower:0;
-  const bearing=course-spin*flight*.53;
-  const side=-turn*1.6+sin(i*13.7)*.88-snapDirection*fan*(4+2.9*sin(i*17));
-  const back=2.8+fan*(1.6+sin(i*11));
-  const up=(.8+.74*Math.abs(turn))*(1+.86*sin(i*23))+fan*(3.8+1.5*sin(i*7));
+ const bearing=course-spin*flight*.53;
+  const side=-turn*1.6+sin(i*13.7)*.88;
+  const back=2.8;
+  const up=(.8+.74*Math.abs(turn))*(1+.86*sin(i*23));
   drops[i*3]=tail.x-flight*(back*cos(bearing)+side*sin(bearing));
   drops[i*3+1]=tail.y+.04+flight*(up-4.905*flight);
   drops[i*3+2]=tail.z+flight*(side*cos(bearing)-back*sin(bearing));
