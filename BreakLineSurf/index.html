@@ -2144,11 +2144,21 @@ function boardSurface(X,Z,u){
  };
 }
 let previousHud;
+const maximumPhysicsStep=1/120;
+const maximumFrameAdvance=1/10;
+function advanceRide(dt){
+ if(dt<=0)return;
+ const steps=Math.max(1,Math.ceil(dt/maximumPhysicsStep-1e-8));
+ const evenStep=dt/steps;
+ // Preserve the exact solver step when a timestamp is only roundoff away.
+ const stepSeconds=Math.abs(evenStep-maximumPhysicsStep)<1e-9?maximumPhysicsStep:evenStep;
+ for(let i=0;i<steps;i++)step(stepSeconds);
+}
 function frame(dt){
  let [h,tide,kt,dir,sw,period]=values,H=h*heightScale,steep=steepness();
  if(mode==='play'){
   const prior=phase;
-  for(let remaining=dt;remaining>0;remaining-=1/120)step(Math.min(1/120,remaining));
+  advanceRide(dt);
   if(prior!==phase)centerEyes();
  }
  let d=z-crest(x),level=elevation(d);
@@ -2248,7 +2258,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();cullBreakerSpray(u);sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V41';
+const GAME_VERSION='V42';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
@@ -2294,7 +2304,7 @@ function loop(now){
  pollController();
  const animated=mode==='play'||mode==='ready';
  if(animated||mode!==lastMode||view!==lastView||renderRevision!==lastRevision){
-  const dt=animated?Math.min(.05,elapsed/1000):0;
+  const dt=animated?clamp(elapsed/1000,0,maximumFrameAdvance):0;
   if(animated){
    time+=dt;
    if(mode===lastMode)sampleFrame(now,elapsed);
