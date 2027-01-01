@@ -50,10 +50,10 @@ section,footer,#hud,#windbox{z-index:2}
 body.riding :is(header,footer,aside,#hud,#windbox,section){display:none!important}
 body.riding:before{display:none}
 body.looking canvas{cursor:grab}body.looking canvas:active{cursor:grabbing}
-#guide{font-size:13px;line-height:1.6;max-width:min(440px,85vw);background:#062834c9;padding:12px 15px;border-radius:13px;margin:12px 0}
-#guide em{font-weight:bold;font-style:normal;color:var(--lime)}
+#guide,#padGuide{font-size:13px;line-height:1.6;max-width:min(440px,85vw);background:#062834c9;padding:12px 15px;border-radius:13px;margin:12px 0}
+#guide em,#padGuide em{font-weight:bold;font-style:normal;color:var(--lime)}
 #intro{max-height:72vh;overflow:auto}
-@media(max-height:600px){h1{font-size:32px}#guide{font-size:12px}#intro{bottom:10vh}}
+@media(max-height:600px){h1{font-size:32px}#guide,#padGuide{font-size:12px}#intro{bottom:10vh}}
 body.paddling footer{display:none}
 body.paddling #hud{font-size:20px}
 #hud{pointer-events:none}
@@ -69,7 +69,7 @@ body.paddling #hud{font-size:20px}
 @media(max-width:420px){header button{font-size:11px;padding:10px 6px}#fullscreen{width:32px;height:32px}header{gap:4px}}
 </style>
 <header><svg viewBox="0 0 48 32" fill="#dcff6b"><path d="M0 26C16 25 13 0 33 3Q44 4 46 16C36 4 19 20 40 26H29C21 24 21 16 25 12C17 16 20 27 0 26"/></svg><strong>BreakLineSurf</strong><small>San Diego County &nbsp; / &nbsp; 01</small><button id="camera">First person ▸</button><button id="toggle" aria-expanded="false" aria-controls="panel">☷ &nbsp; Conditions</button><button id="sound" aria-pressed="true" title="Toggle sound (M)">Sound on</button><button id="fullscreen" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false" aria-keyshortcuts="F"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path id="corners" d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></header><div id="screenNote" role="status" hidden></div>
-<section id="intro"><small id="tag">Oceanside Pier &nbsp; / &nbsp; Southside</small><h1 id="title"></h1><p id="summary"></p><div id="guide"><em>Lineup</em> &nbsp; ↑ paddle · ← → steer · ↓ brake or reverse<br>Paddle toward shore to catch a wave and stand automatically.<br>Drive up the face with → to kick out.<br><em>First person</em> &nbsp; Drag to look · Shift-drag to move · Scroll to lean<br>I J K L look · Home resets · M sound · F fullscreen · Esc pauses</div><button id="ride">Paddle out &nbsp; →</button></section>
+<section id="intro"><small id="tag">Oceanside Pier &nbsp; / &nbsp; Southside</small><h1 id="title"></h1><p id="summary"></p><div id="guide"><em>Lineup</em> &nbsp; ↑ paddle · ← → steer · ↓ brake or reverse<br>Paddle toward shore to catch a wave and stand automatically.<br>Drive up the face with → to kick out.<br><em>First person</em> &nbsp; Drag to look · Shift-drag to move · Scroll to lean<br>I J K L look · Home resets · M sound · F fullscreen · Esc pauses</div><div id="padGuide" hidden><em>Xbox controller</em> &nbsp; A start / resume · Menu pause / resume<br>RT paddle · Left stick steer, carve and pump<br>RT + left stick snap · LT stall or reverse<br>Y cycle camera · Right stick look · Click right stick to center</div><button id="ride">Paddle out &nbsp; →</button></section>
 <div id="hud" hidden></div>
 <footer><span><kbd>←</kbd><kbd>→</kbd>Carve</span><span><kbd>Shift</kbd>Stall</span><span><kbd>C</kbd>Snap</span><span><kbd>V</kbd>View</span><span><kbd>Enter</kbd>Start / pause</span><span><kbd>R</kbd>Reset</span></footer>
 <div id="windbox"><button id="fold" aria-expanded="true">Wind <span id="reading"></span> ⌃</button><div id="dial"><div id="ring"><i>N</i><i>E</i><i>S</i><i>W</i></div><div id="needle"></div></div></div>
@@ -138,7 +138,7 @@ function shoreward(){return -Math.sin(paddleYaw)>.38}
 const movement=.85;
 function catchWave(d){
  const drive=-Math.sin(paddleYaw)*pace;
- if(!keys.ArrowUp||drive<1.32||d< -2.7||d>-.72||localWave(x)<heightScale*values[0]*.30)return;
+ if(!(keys.ArrowUp||keys.pad?.paddle)||drive<1.32||d< -2.7||d>-.72||localWave(x)<heightScale*values[0]*.30)return;
  phase='ride';rise=0;launch=1;
  pace=4.9+1.35*clamp((drive-1.32)/1.04,0,1);
  heading=0;
@@ -153,8 +153,8 @@ function kickOut(){
 }
 function paddle(dt){
  rise=Math.max(0,rise-dt*1.9);
- const steering=Number(!!keys.ArrowRight)-Number(!!keys.ArrowLeft);
- const effort=keys.ArrowDown?-1:keys.ArrowUp?1:0;
+ const steering=Number(!!keys.ArrowRight)-Number(!!keys.ArrowLeft)||keys.pad?.axis||0;
+ const effort=keys.ArrowDown||keys.pad?.brake?-1:keys.ArrowUp||keys.pad?.paddle?1:0;
  paddleSpin+=(steering*1.52-paddleSpin)*(1-Math.exp(-dt*5.5));
  paddleYaw+=paddleSpin*dt;
  stroke=clamp(stroke+dt*(effort>0?.86:-1.25),0,1);
@@ -210,13 +210,13 @@ function step(dt){
  rise=Math.min(1,rise+dt*2.4);
  const drop=clamp(rideTime/1.12,0,1);
  launch=1-drop*drop*(3-2*drop);
- const input=Number(!!keys.ArrowRight)-Number(!!keys.ArrowLeft);
+ const input=Number(!!keys.ArrowRight)-Number(!!keys.ArrowLeft)||keys.pad?.axis||0;
  const d=z-crest(x),high=elevation(d);
- const stall=keys.ShiftLeft||keys.ShiftRight,press=!!keys.KeyC;
+ const stall=keys.ShiftLeft||keys.ShiftRight||keys.pad?.brake,press=!!(keys.KeyC||keys.pad?.snap);
  const snapping=!!snap||press;
  descend(d,dt,stall||snapping||rideTime<1.45);
- snapStep(dt,press,input,high);
- loadTime=!snapping&&input&&input===held?loadTime+dt:0;
+ snapStep(dt,press,Math.sign(input),high);
+ loadTime=!snapping&&input&&Math.sign(input)===Math.sign(held)?loadTime+dt:0;
  held=snapping?0:input;
  const target=snapping?pressure*snapDirection*.92:input*(.64+.36*Math.min(1,loadTime/.82));
  const crossing=target*turn<0;
@@ -431,7 +431,7 @@ function reset(){document.body.classList.remove('riding','paddling');
  $('summary').textContent=values[0]+' ft face  ·  '+values[5]+' s swell  ·  '+values[2]+' kt '+(values[2]?(wind()>0?'onshore':'offshore'):'calm');
  $('ride').textContent='Paddle out   →';$('intro').hidden=false;$('hud').hidden=true
 }
-function pause(){document.body.classList.remove('paddling');keys={};drag=null;document.body.classList.remove('riding');mode='paused';surfAudio.sync();$('title').textContent='Paused';$('summary').textContent=phase==='paddle'?'Hold ↑ to paddle. Catch the wave to stand.':'Release the rail to hold your new heading.';$('ride').textContent='Resume   →';$('intro').hidden=false}
+function pause(){document.body.classList.remove('paddling');keys={};drag=null;document.body.classList.remove('riding');mode='paused';surfAudio.sync();$('title').textContent='Paused';$('summary').textContent=phase==='paddle'?'Hold ↑ or RT to paddle. Catch the wave to stand.':'Release the rail to hold your new heading.';$('ride').textContent='Resume   →';$('intro').hidden=false}
 function start(){if(mode==='play')return pause();if(mode==='end')reset();mode='play';surfAudio.begin();showPanel(false);$('intro').hidden=true;$('hud').hidden=false;document.activeElement.blur()}
 $('ride').onclick=start;
 function cycle(){
@@ -537,8 +537,8 @@ surface.onwheel=e=>{
  e.preventDefault();eye.along=clamp(eye.along+e.deltaY*.00065,-.32,.32);
 };
 function firstPerson(p,course,dt){
- const lateral=Number(!!keys.KeyL)-Number(!!keys.KeyJ);
- const vertical=Number(!!keys.KeyK)-Number(!!keys.KeyI);
+ const lateral=Number(!!keys.KeyL)-Number(!!keys.KeyJ)||(keys.pad?.look||0);
+ const vertical=Number(!!keys.KeyK)-Number(!!keys.KeyI)||(keys.pad?.tilt||0);
  if(canLook()){
   eye.pan+=lateral*dt*1.85;
   eye.tilt=clamp(eye.tilt+vertical*dt*1.55,-1.5,1.5);
@@ -1676,7 +1676,49 @@ function lipSpray(dt,tail,course,d){
  if(n)for(const attr of Object.values(plume.attributes))attr.needsUpdate=true;
 }
 function highTrim(h,a){return h*Math.max(0,cos(a))}
+// Standard Gamepad API layout for Xbox controllers. Keep keyboard state independent.
+const padState={index:-1,buttons:0,trigger:false,combo:false,snapping:false,used:false};
+function stick(v){
+ const magnitude=clamp((Math.abs(v||0)-.16)/.8,0,1);
+ return magnitude?Math.sign(v)*magnitude:0;
+}
+function pollController(){
+ let pads=[];
+ try{pads=Array.from(navigator.getGamepads?.()||[]).filter(p=>p?.connected&&p.mapping==='standard')}catch{}
+ const active=p=>p.buttons.some(b=>b.pressed)||Math.abs(p.axes[0])>.25;
+ const pad=pads.find(p=>p.index===padState.index&&active(p))||pads.find(active)||pads.find(p=>p.index===padState.index)||pads[0];
+ const state=padState;
+ delete keys.pad;
+ if(!pad||pad.index!==state.index){
+  if(state.used&&mode==='play')pause();
+  Object.assign(state,{index:pad?.index??-1,buttons:0,trigger:false,combo:false,snapping:false,used:false});
+  $('guide').hidden=!!pad;$('padGuide').hidden=!pad;
+ }
+ if(!pad)return;
+ const buttons=pad.buttons.reduce((bits,b,i)=>b.pressed?bits|(1<<i):bits,0);
+ const pressed=buttons&~state.buttons;
+ state.buttons=buttons;
+ const axis=stick(pad.axes[0]),rt=pad.buttons[7]?.value||0;
+ const trigger=rt>(state.trigger?.18:.35);
+ const pull=trigger&&!state.trigger;
+ state.trigger=trigger;
+ if(document.hidden||!document.hasFocus())return;
+ if(axis||buttons||trigger)state.used=true;
+ if(pressed&(1<<9))start();
+ else if(mode!=='play'&&((pressed&1)||(pull&&mode==='ready')))start();
+ if(pressed&(1<<3))cycle();
+ if(pressed&(1<<11))centerEyes();
+ // A held paddle stroke cannot fire a snap on takeoff. A fresh combination can.
+ const combo=trigger&&Math.abs(axis)>(state.combo?.14:.30);
+ if(!trigger||phase!=='ride')state.snapping=false;
+ else if(combo&&!state.combo&&mode==='play')state.snapping=true;
+ state.combo=combo;
+ if(mode!=='play')return;
+ keys.pad={axis,paddle:trigger&&phase==='paddle',brake:pad.buttons[6]?.value>.3,
+  snap:state.snapping,look:stick(pad.axes[2]),tilt:stick(pad.axes[3])};
+}
 function frame(dt){
+ pollController();
  let [h,tide,kt,dir,sw,period]=values,H=h*heightScale,steep=steepness();
  if(mode==='play'){
   const prior=phase;
