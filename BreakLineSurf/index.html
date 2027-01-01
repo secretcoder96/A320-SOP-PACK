@@ -1256,47 +1256,78 @@ for(const m of scene.children)if(m.isMesh&&m!==sky){
 let lastSun=-1;
 const uniforms={};
 for(let name of ['peeling','rough','t','H','sl','base','br','chop','windDir','period','tide','steep'])uniforms[name]={value:0};
-// Keep the same nonuniform grid, but partition it for camera culling.
+// Cull sections of a shared grid, then draw the visible indices in one pass.
 const oceanColumns=480,oceanRows=360,oceanTileSize=60;
 const oceanView=new T.Frustum(),oceanViewProjection=new T.Matrix4(),oceanWorldBounds=new T.Box3();
-function oceanTile(column,row,material){
- const columns=oceanTileSize+1;
- const positions=new Float32Array(columns*columns*3);
- const indices=new Uint16Array(oceanTileSize*oceanTileSize*6);
- let vertex=0,index=0;
- for(let j=0;j<=oceanTileSize;j++){
-  const v=Math.fround(2*(row+j)/oceanRows-1);
-  for(let i=0;i<=oceanTileSize;i++){
-   const u=Math.fround(2*(column+i)/oceanColumns-1);
-   positions[vertex++]=29*u+220*u**5+825*u**15;
-   positions[vertex++]=0;
-   positions[vertex++]=20*v+200*v**5+820*v**15;
-   if(i<oceanTileSize&&j<oceanTileSize){
-    const a=j*columns+i,b=a+columns,c=b+1,d=a+1;
-    indices.set([a,b,d,b,c,d],index);
-    index+=6;
-   }
+function oceanCoordinate(index,divisions,linear,middle,outer){
+ const u=Math.fround(2*index/divisions-1);
+ return linear*u+middle*u**5+outer*u**15;
+}
+function makeOceanGeometry(){
+ const columns=oceanColumns+1;
+ const positions=new Float32Array(columns*(oceanRows+1)*3);
+ for(let row=0;row<=oceanRows;row++){
+  const z=oceanCoordinate(row,oceanRows,20,200,820);
+  for(let col=0;col<=oceanColumns;col++){
+   const vertex=3*(row*columns+col);
+   positions[vertex]=oceanCoordinate(col,oceanColumns,29,220,825);
+   positions[vertex+2]=z;
   }
  }
  const geometry=new T.BufferGeometry();
  geometry.setAttribute('position',new T.BufferAttribute(positions,3));
- geometry.setIndex(new T.BufferAttribute(indices,1));
- geometry.computeBoundingBox();
- const bounds=geometry.boundingBox.clone();
- // Vertex displacement can move the surface outside its flat bounds.
- bounds.min.y=-2;bounds.max.y=10;
- bounds.min.z-=4;bounds.max.z+=4;
- const mesh=new T.Mesh(geometry,material);
- mesh.frustumCulled=false;
- return {mesh,bounds};
+ const visibleIndices=new T.BufferAttribute(new Uint32Array(oceanColumns*oceanRows*6),1);
+ visibleIndices.setUsage(T.DynamicDrawUsage);
+ geometry.setIndex(visibleIndices);
+ geometry.setDrawRange(0,0);
+ return geometry;
+}
+function makeOceanTile(column,row,positions){
+ const columns=oceanColumns+1;
+ const first=row*columns+column,last=(row+oceanTileSize)*columns+column+oceanTileSize;
+ // Bounds include the maximum height, tide, and crest displacement.
+ const bounds=new T.Box3(
+  new T.Vector3(positions[first*3],-2,positions[first*3+2]-4),
+  new T.Vector3(positions[last*3],10,positions[last*3+2]+4)
+ );
+ const indices=new Uint32Array(oceanTileSize*oceanTileSize*6);
+ let offset=0;
+ for(let j=0;j<oceanTileSize;j++){
+  for(let i=0;i<oceanTileSize;i++){
+   const a=first+j*columns+i,b=a+columns,c=b+1,d=a+1;
+   indices.set([a,b,d,b,c,d],offset);
+   offset+=6;
+  }
+ }
+ return {indices,bounds,visible:false};
 }
 function cullOcean(){
  camera.updateMatrixWorld();
  oceanViewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
  oceanView.setFromProjectionMatrix(oceanViewProjection);
- for(const {mesh,bounds} of oceanTiles){
-  oceanWorldBounds.copy(bounds).translate(water.position);
-  mesh.visible=oceanView.intersectsBox(oceanWorldBounds);
+ let firstChange=oceanTiles.length,prefixLength=0;
+ for(let i=0;i<oceanTiles.length;i++){
+  const tile=oceanTiles[i];
+  oceanWorldBounds.copy(tile.bounds).translate(water.position);
+  const visible=oceanView.intersectsBox(oceanWorldBounds);
+  if(visible!==tile.visible)firstChange=Math.min(firstChange,i);
+  if(i<firstChange&&visible)prefixLength+=tile.indices.length;
+  tile.visible=visible;
+ }
+ if(firstChange===oceanTiles.length)return;
+ // Leave the unchanged prefix in place. Rewrite only the visible suffix.
+ const index=water.geometry.index;
+ let write=prefixLength;
+ for(let i=firstChange;i<oceanTiles.length;i++){
+  const tile=oceanTiles[i];
+  if(!tile.visible)continue;
+  index.array.set(tile.indices,write);
+  write+=tile.indices.length;
+ }
+ water.geometry.setDrawRange(0,write);
+ if(write>prefixLength){
+  index.addUpdateRange(prefixLength,write-prefixLength);
+  index.needsUpdate=true;
  }
 }
 for(const k of ['lightDir','day','glow'])uniforms[k]=sky.material.uniforms[k];
@@ -1553,12 +1584,11 @@ const oceanMaterial=new T.ShaderMaterial({
  vec3 horizon=mix(vec3(.065,.09,.18),vec3(.77,.88,.92),day)+glow*vec3(.39,.18,.14);
  gl_FragColor=vec4(mix(c,horizon,smoothstep(38.,445.,distance(pos,cameraPosition))),1.);}`
 }); 
-const water=new T.Group(),oceanTiles=[];
+const water=new T.Mesh(makeOceanGeometry(),oceanMaterial),oceanTiles=[];
+water.frustumCulled=false;
 for(let row=0;row<oceanRows;row+=oceanTileSize){
  for(let column=0;column<oceanColumns;column+=oceanTileSize){
-  const tile=oceanTile(column,row,oceanMaterial);
-  oceanTiles.push(tile);
-  water.add(tile.mesh);
+  oceanTiles.push(makeOceanTile(column,row,water.geometry.attributes.position.array));
  }
 }
 scene.add(water);
@@ -2133,7 +2163,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V34';
+const GAME_VERSION='V35';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
