@@ -1555,18 +1555,27 @@ const oceanMaterial=new T.ShaderMaterial({
  c+=glitter*vec3(1.,.91,.7)*(.6+1.5*n);
  c*=1.-.25*(1.-smoothstep(3.,8.,abs(pos.x+146.+n-.5)))*step(pos.z,408.);
  
- // Advect blown foam in the wave frame. Smaller scales tear holes in the trailing wash.
+ // Separate the dense roller from streaks that drift and spread behind it.
+ // Use the screen footprint to remove fizz that is too fine to resolve.
+ vec2 froth=vec2(pos.x+.16*t,spillDepth+.93*t);
+ float foamFootprint=max(length(dFdx(froth)),length(dFdy(froth)));
+ float cells=1.-smoothstep(.30,.92,foamFootprint*7.6);
+ float bubblesDetail=1.-smoothstep(.26,.78,foamFootprint*28.);
  float f=0.;
  if(foam>.085){
-  vec2 froth=vec2(pos.x,spillDepth+.93*t);
-  float curl=noise(froth*1.55+.43*n);
-  float fizz=noise(froth*7.6+curl*2.);
-  float fine=noise(froth*31.+2.*fizz);
+  vec2 stretched=froth*vec2(1.28,.82);
+  float curl=noise(stretched*1.55+.43*n);
+  float fizz=.5;
+  if(cells>.001)fizz=mix(.5,noise(stretched*7.6+curl*2.),cells);
+  float fine=.5;
+  if(bubblesDetail>.001)fine=mix(.5,noise(froth*28.+2.*fizz),bubblesDetail);
   float lace=1.-smoothstep(.04,.23,abs(fizz-.5+.6*(fine-.5)));
-  f=smoothstep(.57,.99,foam+.49*(curl-.5)+.32*(n-.5)+.14*lace+.22*(fine-.5));
-  float lit=clamp(.52+.44*dot(N,lightDir)+.22*(n-.5)+.21*(fizz-.5)+.27*(fine-.5),0.,1.);
-  vec3 bubbles=mix(vec3(.44,.68,.72),vec3(1.,1.,.985),lit+.19*roller);
-  c=mix(c,vec3(.27,.66,.6),.42*smoothstep(.07,.62,foam));
+  float coverage=foam+.46*(curl-.5)+.19*(n-.5)+.19*(fine-.5)+.13*lace*cells;
+  float aeratedEdge=smoothstep(.09,.58,foam);
+  f=smoothstep(.57,.99,coverage);
+  float lit=clamp(.52+.44*dot(N,lightDir)+.18*(n-.5)+.21*(fizz-.5)+.22*(fine-.5),0.,1.);
+  vec3 bubbles=mix(vec3(.43,.65,.68),vec3(1.,1.,.985),lit+.20*roller);
+  c=mix(c,vec3(.27,.62,.57),aeratedEdge*(.25+.22*curl)*(1.-f));
   c=mix(c,bubbles,f);
  }
  c*=mix(vec3(.15,.22,.36),vec3(1.),day);
@@ -2195,7 +2204,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V37';
+const GAME_VERSION='V38';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
