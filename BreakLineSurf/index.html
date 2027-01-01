@@ -70,7 +70,7 @@ body.paddling #hud{font-size:20px}
 body.controller footer{display:none!important}
 .padFocus{outline:3px solid var(--lime)!important;outline-offset:2px;box-shadow:0 0 0 6px #032631c9!important}
 #intro:has(#padGuide:not([hidden])){padding:7px;max-width:min(460px,94vw);bottom:6vh;max-height:calc(94vh - 80px)}
-#padTools{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0 3px}
+#padTools{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0 8px}
 #padTools button{background:#214954;color:white;padding:9px 11px;font-size:12px}
 #padGuide{margin:5px 0 14px}
 #padHelp{display:none;color:#dcff6b;font-size:12px;margin:10px 0 0;line-height:1.5}
@@ -79,11 +79,13 @@ body.controller footer{display:none!important}
 @media(max-width:740px){body.controller:has(aside[hidden]) #windbox{top:calc(4vh + 49px);z-index:3}
 body.controller #intro:has(#padGuide:not([hidden])){max-height:calc(94vh - 128px)}
 body.controller:not(.paddling) #windbox:has(#dial:not([hidden])):not(:has(.padFocus)) #dial{display:none}}
+#perfHud{position:fixed;top:1.1vh;left:3vw;padding:6px 9px;background:#06252ef2;border-radius:7px;
+ color:white;font:600 12px/1.2 monospace;z-index:11;pointer-events:none;white-space:nowrap}
 </style>
 <header><svg viewBox="0 0 48 32" fill="#dcff6b"><path d="M0 26C16 25 13 0 33 3Q44 4 46 16C36 4 19 20 40 26H29C21 24 21 16 25 12C17 16 20 27 0 26"/></svg><strong>BreakLineSurf</strong><small>San Diego County &nbsp; / &nbsp; 01</small><button id="camera">First person ▸</button><button id="toggle" aria-expanded="false" aria-controls="panel">☷ &nbsp; Conditions</button><button id="sound" aria-pressed="true" title="Toggle sound (M)">Sound on</button><button id="fullscreen" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false" aria-keyshortcuts="F"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path id="corners" d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></header><div id="screenNote" role="status" hidden></div>
 <section id="intro"><small id="tag">Oceanside Pier &nbsp; / &nbsp; Southside</small><h1 id="title"></h1><p id="summary"></p><div id="guide"><em>Lineup</em> &nbsp; ↑ paddle · ← → steer · ↓ brake or reverse<br>Paddle toward shore to catch a wave and stand automatically.<br>Drive up the face with → to kick out.<br><em>First person</em> &nbsp; Drag to look · Shift-drag to move · Scroll to lean<br>I J K L look · Home resets · M sound · F fullscreen · Esc pauses</div><div id="padGuide" hidden><em>Xbox controller</em> &nbsp; D-pad / LS move · A select · B back<br>X conditions · Menu pause / resume · Y camera<br>RT paddle · LS steer, carve and pump · RT + LS snap<br>LT stall / reverse · RS look · Click RS to center<br>LB + RS shift position · RB + RS lean
-<div id="padTools"><button id="lookX"></button><button id="lookY"></button><button id="restart">Reset ride</button></div></div><button id="ride">Paddle out &nbsp; →</button></section>
-<div id="hud" hidden></div>
+</div><div id="padTools"><button id="lookX"></button><button id="lookY"></button><button id="perfToggle" aria-pressed="false">Performance off</button><button id="renderScale">Resolution 100%</button><button id="restart">Reset ride</button></div><button id="ride">Paddle out &nbsp; →</button></section>
+<div id="perfHud" hidden></div><div id="hud" hidden></div>
 <footer><span><kbd>←</kbd><kbd>→</kbd>Carve</span><span><kbd>Shift</kbd>Stall</span><span><kbd>C</kbd>Snap</span><span><kbd>V</kbd>View</span><span><kbd>Enter</kbd>Start / pause</span><span><kbd>R</kbd>Reset</span></footer>
 <div id="windbox"><button id="fold" aria-expanded="true">Wind <span id="reading"></span> ⌃</button><div id="dial"><div id="ring"><i>N</i><i>E</i><i>S</i><i>W</i></div><div id="needle"></div></div></div>
 <aside id="panel" hidden><b>Surf conditions</b><div id="mini">N<span id="arrow">↓</span></div><div id="padHelp">↑ ↓ Move · ← → Adjust · RB ×10<br>A Next · B Done</div><select id="preset" aria-label="Preset"></select><label>March 20 · San Diego<output id="local"></output><input type="range" id="clock" min="0" max="1435" step="5" value="510"></label><div id="controls"></div><button id="done">Done</button></aside>
@@ -98,10 +100,12 @@ function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"f
 
 </script><script>
 // Travel is measured relative to the crest. Negative rail velocity drops down the face.
+let lipImpact=0;
 let loadTime=0,rail=0,pump=0,held=0,cycleState=null,pumps=0;
 let heading=0,spin=0,snapDirection=-1,pressed=false,pressure=0;
 let phase="paddle",stroke=0,rise=0,slow=0,contact=0;
 function clearRide(){
+ lipImpact=0;
  descentSpeed=loadTime=rail=pump=held=pumps=heading=spin=pressure=0;
  cycleState=null;pressed=false;
  phase="paddle";stroke=rise=slow=contact=0;keys={};
@@ -246,14 +250,31 @@ function step(dt){
  const foam=whitewater(x);
  const front=spillFront(x);
  const wet=clamp((d-front+1.65)/1.65,0,1);
+ // Foam retains shoreward momentum. It has little organized flow along the crest.
+ const aeration=foam*wet*wet*(3-2*wet)*clamp(-d/.75,0,1);
  const carry=foam*clamp((d+11)/4,0,1)*clamp((3.8-d)/2,0,1)*(.7+(1-.7)*wet*wet*(3-2*wet));
  const support=localWave(x)/(values[0]*heightScale);
  const forward=Math.cos(heading),cross=Math.sin(heading);
  const face=clamp((d+10)/5,0,1)*clamp((2.1-d)/2.6,0,1);
  const gravity=-cross*face*.92;
- const drag=.27*turn**2+.32*pressure+.055*Math.abs(spin);
+ // A newly falling lip loads the board if it stays below the crest in its path.
+ // Keep the impulse local to the active roller and release it over a fraction of a second.
+ const breakAge=(peak()-x)/(peelSpeed()*fallTime());
+ const activeLip=clamp(breakAge/.85,0,1)*clamp((3.2-breakAge)/1.65,0,1);
+ const lipEdge=d-front;
+ const inLip=activeLip*Math.exp(-(lipEdge*lipEdge)/.92)*clamp(-d/.28,0,1);
+ // The front sweeps shoreward as it ages. Sample its relative approach at
+ // the board, including whether the surfer is outrunning the breaking point.
+ const fallSpeed=(steepness()+1.55)*.52*Math.max(0,breakAge)
+  *Math.exp(-.26*breakAge*breakAge)/fallTime();
+ const peelFactor=clamp(1-pace*forward/peelSpeed(),0,1.55);
+ const closingSpeed=Math.max(0,rail+fallSpeed*peelFactor);
+ const lipLoadTarget=inLip*clamp(.17+closingSpeed/3.8,0,1)*clamp(localWave(x)/1.5,.3,1);
+ lipImpact+=(lipLoadTarget-lipImpact)*(1-Math.exp(-dt*(lipLoadTarget>lipImpact?10:3.8)));
+ const drag=.27*turn**2+.32*pressure+.055*Math.abs(spin)
+  +aeration*.16*Math.max(0,pace-3.1)+lipImpact*1.85;
  const thrust=stall?-3.1:0;
- const trimSpeed=(5.15+.22*values[0]-.034*wind()+.62*high)*(1-.14*foam);
+ const trimSpeed=(5.15+.22*values[0]-.034*wind()+.62*high)*(1-.14*foam-.08*aeration);
  pace=clamp(pace+dt*(.67*(trimSpeed*Math.max(face,carry*.91)*(.78+.28*support)-pace)+thrust+gravity-drag),0,11);
  // Rail grip and gravity soften excursions at the lip without auto-steering.
  const upper=clamp((d+1.85)/1.65,0,1);
@@ -276,9 +297,9 @@ function step(dt){
  const impact=d<0?carry*(2-carry)*(1-commit):0;
  const crestPush=Math.sqrt(9.81*localWave(x))*Math.exp(-((d-front)**2)/1.7);
  const surge=clamp((-2.65-d)*2.5-.25*crestPush,-5,4)+push*.16;
- const across=baseline+(surge-baseline)*impact;
+ const across=baseline+(surge-baseline)*impact-1.15*lipImpact;
  rail+=(across-rail)*(1-Math.exp(-dt*(8-2*pressure+impact*(rail>0?10:3))));
- if(!stall)pace+=Math.max(0,3.6-pace)*(1-Math.exp(-dt*impact*2.3));
+ if(!stall)pace+=Math.max(0,3.6-.48*aeration-pace)*(1-Math.exp(-dt*impact*2.3));
  const old=crest(x);
  // Apply the trim speed only to alongshore travel. Leave V15's rail
  // momentum, pump impulse, steering and cross-face velocity intact.
@@ -286,7 +307,7 @@ function step(dt){
   *clamp(support/.18,0,1)*clamp((localWave(x)-.2)/.14,0,1)*clamp((rideTime-3.2)/.6,0,1)*(1-contact);
  const cruise=trimSpeed*(.78+.28*support);
  const travel=pace+trim*clamp((pace/cruise-.45)*2,0,1)*(1.35*peelSpeed()-pace);
- const dx=advance*(travel+descentSpeed)*dt*movement*forward*(1-.45*pressure)*(1-.72*launch);
+ const dx=advance*(travel+descentSpeed*(1-.58*aeration))*dt*movement*forward*(1-.45*pressure)*(1-.72*launch);
  age+=dt*movement;x+=dx;distance+=Math.abs(dx);
  z+=crest(x)-old+dt*movement*rail;
  if(z-crest(x)>.22&&rail>.45&&cross>.18){kickOut();return}
@@ -457,15 +478,25 @@ $('fold').onclick=()=>{
  $('fold').setAttribute('aria-expanded',!$('dial').hidden);
  $('fold').lastChild.textContent=$('dial').hidden?' ⌄':' ⌃';
 };
+const compassCameraForward=new T.Vector3();
+let compassWind,compassDirection,compassBearing;
 function compass(){
- const dir=values[3],v=values[2];
- const forward=camera.getWorldDirection(new T.Vector3());
- const bearing=70+Math.atan2(forward.x,-forward.z)/rad;
- $('reading').textContent=v?' · '+v+' kt from '+dir+'°':' · Calm';
+ const direction=values[3],knots=values[2];
+ if(compassWind!==knots||compassDirection!==direction){
+  compassWind=knots;
+  compassDirection=direction;
+  compassBearing=undefined;
+  $('reading').textContent=knots?' · '+knots+' kt from '+direction+'°':' · Calm';
+  $('arrow').style.transform='rotate('+direction+'deg)';
+  $('needle').hidden=!knots;
+ }
+ if(document.body.classList.contains('riding')||!$('panel').hidden||$('dial').hidden)return;
+ const forward=camera.getWorldDirection(compassCameraForward);
+ const bearing=Math.round((70+Math.atan2(forward.x,-forward.z)/rad)*4)/4;
+ if(bearing===compassBearing)return;
+ compassBearing=bearing;
  $('ring').style.transform='rotate('+(-bearing)+'deg)';
- $('needle').style.transform='rotate('+(dir-bearing)+'deg)';
- $('arrow').style.transform='rotate('+dir+'deg)';
- $('needle').hidden=!v;
+ $('needle').style.transform='rotate('+(direction-bearing)+'deg)';
 }
 const fullButton=$('fullscreen'),rootElement=document.documentElement;
 const isFull=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
@@ -494,12 +525,10 @@ for(const event of ['fullscreenchange','webkitfullscreenchange'])document.addEve
 for(const event of ['fullscreenerror','webkitfullscreenerror'])document.addEventListener(event,screenHelp);
 onkeydown=e=>{
  if(e.code==='KeyF'&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();if(!e.repeat)toggleScreen();return}
- if(e.target===fullButton&&e.code==='Enter')return;
  if(e.code==='KeyM'){if(!e.repeat)surfAudio.toggle();return}
- if(e.target.id==='sound'&&e.code==='Enter')return;
  if(e.code==='Escape'){if(!$('panel').hidden)showPanel(false);else if(mode==='play')pause();else if(mode==='paused')start();return}
  if(e.code==='Home'&&view===1){e.preventDefault();centerEyes();return}
- if(e.code==='Enter' && e.target.matches('#toggle,#done'))return;
+ if(e.code==='Enter'&&e.target.matches('button,select,input'))return;
  if(e.target.matches('input,select')&&e.key.startsWith('Arrow'))return;
  if(e.code.startsWith('Arrow'))e.preventDefault();
  keys[e.code]=true;if(e.repeat)return;
@@ -577,7 +606,23 @@ function firstPerson(p,course,dt){
  camera.rotateZ(-turn*.069);
 }
 
-onresize=()=>{renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()};onresize();
+const renderScaleButton=$('renderScale');
+let reducedResolution=false;
+try{reducedResolution=localStorage.getItem('breakline.reducedResolution')==='true'}catch{}
+function resizeGame(){
+ const pixelRatio=Math.min(devicePixelRatio||1,1.6);
+ renderer.setPixelRatio(pixelRatio*(reducedResolution?.75:1));
+ renderer.setSize(innerWidth,innerHeight);
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderScaleButton.textContent=reducedResolution?'Resolution 75%':'Resolution 100%';
+}
+renderScaleButton.onclick=()=>{
+ reducedResolution=!reducedResolution;
+ try{localStorage.setItem('breakline.reducedResolution',String(reducedResolution))}catch{}
+ resizeGame();
+};
+window.addEventListener('resize',resizeGame);resizeGame();
 scene.fog=new T.FogExp2(0xc6e3ea,.0021);
 const sky=new T.Mesh(new T.SphereGeometry(1200,48,24),new T.ShaderMaterial({side:T.BackSide,vertexShader:'varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',uniforms:{clock:{value:0},lightDir:{value:new T.Vector3()},day:{value:1},glow:{value:0}},fragmentShader:`varying vec3 p;
 uniform float clock,day,glow;uniform vec3 lightDir;
@@ -1162,12 +1207,28 @@ for(let i=0;i<72;i++){
   towel.rotation.x=.132;towel.rotation.y=.2*sin(i);
  }
 }
-// Batch repeating scenery to keep draw calls low.
-for(let geometry of [cube,ball,pole,leafGeo,canopy]) {
- const list=scene.children.filter(o=>o.geometry===geometry);
- const batch=new T.InstancedMesh(geometry,new T.MeshStandardMaterial(),list.length);
- list.forEach((m,i)=>{m.updateMatrix();batch.setMatrixAt(i,m.matrix);batch.setColorAt(i,m.material.color);scene.remove(m)});
- scene.add(batch)
+// Split large batches along the shore so both cameras can cull offscreen spans.
+for(const geometry of [cube,ball,pole,leafGeo,canopy]){
+ const chunks=new Map();
+ for(const mesh of scene.children.filter(node=>node.geometry===geometry)){
+  const {x,z}=mesh.position;
+  const large=Math.max(Math.abs(mesh.scale.x),Math.abs(mesh.scale.z))>110;
+  const key=large?'coast':Math.floor(x/120)+','+Math.floor(z/120);
+  if(!chunks.has(key))chunks.set(key,[]);
+  chunks.get(key).push(mesh);
+ }
+ const material=new T.MeshStandardMaterial();
+ for(const meshes of chunks.values()){
+  const batch=new T.InstancedMesh(geometry,material,meshes.length);
+  meshes.forEach((mesh,index)=>{
+   mesh.updateMatrix();
+   batch.setMatrixAt(index,mesh.matrix);
+   batch.setColorAt(index,mesh.material.color);
+   scene.remove(mesh);
+  });
+  batch.computeBoundingSphere();
+  scene.add(batch);
+ }
 }
 // Cache the scenery shadows until the sun moves.
 renderer.shadowMap.enabled=true;
@@ -1188,7 +1249,7 @@ const uniforms={};
 for(let name of ['peeling','rough','t','H','sl','base','br','chop','windDir','period','tide','steep'])uniforms[name]={value:0};
 // Concentrate vertices on the surfable face, coarsen toward the horizon.
 function oceanMesh(){
- const mesh=new T.PlaneGeometry(2,2,680,540).rotateX(-Math.PI/2);
+ const mesh=new T.PlaneGeometry(2,2,480,360).rotateX(-Math.PI/2);
  const a=mesh.attributes.position;
  for(let i=0;i<a.count;i++){
   const u=a.getX(i),v=a.getZ(i);
@@ -1216,9 +1277,23 @@ function lightScene(){
 const mirror=new T.PerspectiveCamera(),reflection=new T.WebGLRenderTarget(512,288);
 uniforms.mirrorMap={value:reflection.texture};uniforms.mirrorVP={value:new T.Matrix4()};
 const reflectedAim=new T.Vector3();
+const mirrorPose={position:new T.Vector3(Infinity,Infinity,Infinity),rotation:new T.Quaternion(),
+ tide:NaN,aspect:0,fov:0,updated:-Infinity};
 uniforms.boardPose={value:new T.Vector4()};
 function reflectCoast(tide){
- // Sample the same pose as the main pass, even on small camera movements.
+ // Reuse the texture and projection together when the viewpoint is stationary.
+ const now=performance.now();
+ const reflectionWidth=reducedResolution?384:512;
+ const resized=reflection.width!==reflectionWidth;
+ if(resized)reflection.setSize(reflectionWidth,reflectionWidth*9/16);
+ const moved=mirrorPose.position.distanceToSquared(camera.position)>1e-8
+  ||mirrorPose.rotation.angleTo(camera.quaternion)>.0001;
+ if(!resized&&!moved&&mirrorPose.tide===tide&&mirrorPose.aspect===camera.aspect
+   &&mirrorPose.fov===camera.fov&&!renderer.shadowMap.needsUpdate
+   &&(mode!=='play'||now-mirrorPose.updated<66))return;
+ mirrorPose.position.copy(camera.position);
+ mirrorPose.rotation.copy(camera.quaternion);
+ Object.assign(mirrorPose,{tide,aspect:camera.aspect,fov:camera.fov,updated:now});
  mirror.position.copy(camera.position);mirror.position.y=2*tide-camera.position.y;
  const aim=camera.getWorldDirection(reflectedAim);aim.y*=-1;
  mirror.up.set(0,1,0).applyQuaternion(camera.quaternion);mirror.up.y*=-1;
@@ -1238,6 +1313,7 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  uniforms,side:T.DoubleSide,
  vertexShader:`uniform float fall,peeling,rough,t,H,sl,base,br,chop,windDir,period,tide,steep;
  varying vec3 pos;varying float foam,level,roller,spillDepth;
+ varying vec2 swellSlope; varying float crestSlopeHint;
  #ifdef EJECTA
  uniform float peel,screenY;
  varying float opacity;
@@ -1272,11 +1348,13 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  }
  float bend=3.2*(1.-exp(-offset*offset/1600.));
  float r=p.z-line-band*span-bend;
- float u=offset/(offset<0.?38.:26.+clamp((br-band*peeling+40.)*.17,0.,55.));
+ float shoulderWidth=offset<0.?38.:26.+clamp((br-band*peeling+40.)*.17,0.,55.);
+ float u=offset/shoulderWidth;
  float bore=side*smoothstep(0.,10.,-offset)*(1.-smoothstep(39.,117.,-offset));
  float envelope=smoothstep(-143.,-131.,p.z)*side*mix(exp(-u*u),1.,.67*bore);
  float breaking=smoothstep(0.,11.,-offset);
- float q=r/(r<0.?steep+bore*1.6:7.6+3.8*bore);
+ float width=r<0.?steep+bore*1.6:7.6+3.8*bore;
+ float q=r/width;
  float shape=exp(-q*q)*(1.-smoothstep(.33*span,.49*span,abs(r+bend)));
  level=shape*envelope*(1.-.45*breaking);
  float localH=H*envelope*(1.-.45*breaking);
@@ -1322,10 +1400,30 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  opacity=power*pulse*(scatterSeed>.67?.23:.79)*smoothstep(.35,2.,-eye.z)*min(1.,size);
  gl_Position=projectionMatrix*eye;
  #else
+ // Differentiate the main profile and the mean foam roller. The mean omits
+ // high-frequency displacement, which belongs in lighting at this mesh density.
+ float offsetSign=p.x<-146.?-1.:1.;
+ float lineSlope=sl*(raw>=-80.?1.:exp((raw+80.)/46.));
+ float crestSlope=lineSlope+.004*offset*exp(-offset*offset/1600.)*offsetSign;
+ float profileZ=-2.*q/width*localH*shape;
+ float shoulderX=-2.*u/shoulderWidth*exp(-u*u)*H*shape*side
+                *(1.-breaking*.45)*(1.-.67*bore)*offsetSign;
+ float rollerZ=-2.*distanceToFoam/radius*roller;
+ float frontX=(steep+1.55)*.52*age*exp(-.26*age*age)*offsetSign/fall;
+ float rollerX=-rollerZ*(crestSlope+frontX);
+ float rollerHeight=min(.68,.29*H);
+ float yX=shoulderX-profileZ*crestSlope+rollerHeight*rollerX;
+ float yZ=profileZ+rollerHeight*rollerZ;
+ float dispX=.56*(shoulderX-profileZ*crestSlope)+.22*rollerX;
+ float dispZ=.56*profileZ+.22*rollerZ;
+ float dz=max(.24,1.-dispZ);
+ swellSlope=vec2(yX+yZ*dispX/dz,yZ/dz);
+ crestSlopeHint=abs(dispZ);
  pos=p;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
  #endif
  }`,
- fragmentShader:`varying vec3 pos; varying float foam,level,roller,spillDepth;uniform float rough,t,day,glow,tide;uniform vec3 lightDir;uniform sampler2D mirrorMap;uniform mat4 mirrorVP;uniform vec4 boardPose;
+ fragmentShader:`varying vec3 pos; varying float foam,level,roller,spillDepth;
+ varying vec2 swellSlope; varying float crestSlopeHint;uniform float rough,t,day,glow,tide;uniform vec3 lightDir;uniform sampler2D mirrorMap;uniform mat4 mirrorVP;uniform vec4 boardPose;
  float hash(vec2 p){vec3 a=fract(p.xyx*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
  void main(){
@@ -1333,33 +1431,51 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  float n=noise(uv*2.)*.5+noise(uv*6.)*.3+noise(uv*21.)*.2;
  vec3 V=normalize(cameraPosition-pos);
  vec3 N=normalize(cross(dFdx(pos),dFdy(pos)));if(N.y<0.)N=-N;
- N=normalize(N+rough*vec3(.32*(n-.5),0.,.19*(noise(uv*11.)-.5)));
+ // Interpolated surface normals remove flat shading between displaced vertices.
+ // Keep geometric normals in aerated water and add filtered ripples per pixel.
+ vec3 smoothNormal=normalize(vec3(-swellSlope.x,1.,-swellSlope.y));
+ float sprayNormal=smoothstep(.22,.92,foam);
+ // Let the choppy detail come through where the displaced slope folds.
+ float steepNormal=smoothstep(.5,.85,crestSlopeHint);
+ N=mix(smoothNormal,N,max(.11+.36*sprayNormal,steepNormal));
+ vec2 rippleUV=pos.xz*vec2(8.5,13.);
+ float rippleLOD=1.-smoothstep(.38,1.35,length(fwidth(rippleUV)));
+ vec2 ripple=vec2(sin(rippleUV.x+.59*rippleUV.y+2.6*t),
+                  cos(rippleUV.y-.42*rippleUV.x-3.2*t));
+ N=normalize(N+rippleLOD*vec3(ripple.x,0.,ripple.y)*(.012+.047*rough)
+   +rough*vec3(.29*(n-.5),0.,.18*(n-.5)));
  vec3 R=reflect(-V,N);
  float fres=pow(1.-clamp(dot(N,V),0.,1.),3.);
  vec3 c=mix(vec3(.018,.187,.249),vec3(.022,.48,.396),level*.87+.09+(n-.5)*rough*.20);
  c=mix(c,vec3(.56,.82,.91),fres*.87);
  vec4 proj=mirrorVP*vec4(pos.x,max(pos.y,tide),pos.z,1.);
  vec2 coord=proj.xy/max(.001,proj.w)*.5+.5;
- coord+=vec2(n-.5,noise(uv*4.)-.5)*vec2(.032,.072)*(.32+rough);
- vec4 image=texture2D(mirrorMap,coord);
- vec2 margin=min(coord,1.-coord);
- float vis=smoothstep(.0,.04,min(margin.x,margin.y))*step(.01,proj.w);
- c=mix(c,sqrt(max(image.rgb,vec3(0.))),image.a*vis*(.08+.56*fres)*(1.-level));
+ // Skip reflection sampling outside its footprint.
+ if(proj.w>.01&&all(greaterThan(coord,vec2(-.04)))&&all(lessThan(coord,vec2(1.04)))){
+  coord+=vec2(n-.5,noise(uv*4.)-.5)*vec2(.032,.072)*(.32+rough);
+  vec4 image=texture2D(mirrorMap,coord);
+  vec2 margin=min(coord,1.-coord);
+  float vis=smoothstep(.0,.04,min(margin.x,margin.y));
+  c=mix(c,sqrt(max(image.rgb,vec3(0.))),image.a*vis*(.08+.56*fres)*(1.-level));
+ }
  float glitter=pow(max(0.,dot(R,lightDir)),350.);
  c+=glitter*vec3(1.,.91,.7)*(.6+1.5*n);
  c*=1.-.25*(1.-smoothstep(3.,8.,abs(pos.x+146.+n-.5)))*step(pos.z,408.);
  
  // Advect blown foam in the wave frame. Smaller scales tear holes in the trailing wash.
- vec2 froth=vec2(pos.x,spillDepth+.93*t);
- float curl=noise(froth*1.55+.43*n);
- float fizz=noise(froth*7.6+curl*2.);
- float fine=noise(froth*31.+2.*fizz);
- float lace=1.-smoothstep(.04,.23,abs(fizz-.5+.6*(fine-.5)));
- float f=smoothstep(.57,.99,foam+.49*(curl-.5)+.32*(n-.5)+.14*lace+.22*(fine-.5));
- float lit=clamp(.52+.44*dot(N,lightDir)+.22*(n-.5)+.21*(fizz-.5)+.27*(fine-.5),0.,1.);
- vec3 bubbles=mix(vec3(.44,.68,.72),vec3(1.,1.,.985),lit+.19*roller);
- c=mix(c,vec3(.27,.66,.6),.42*smoothstep(.07,.62,foam));
- c=mix(c,bubbles,f);
+ float f=0.;
+ if(foam>.085){
+  vec2 froth=vec2(pos.x,spillDepth+.93*t);
+  float curl=noise(froth*1.55+.43*n);
+  float fizz=noise(froth*7.6+curl*2.);
+  float fine=noise(froth*31.+2.*fizz);
+  float lace=1.-smoothstep(.04,.23,abs(fizz-.5+.6*(fine-.5)));
+  f=smoothstep(.57,.99,foam+.49*(curl-.5)+.32*(n-.5)+.14*lace+.22*(fine-.5));
+  float lit=clamp(.52+.44*dot(N,lightDir)+.22*(n-.5)+.21*(fizz-.5)+.27*(fine-.5),0.,1.);
+  vec3 bubbles=mix(vec3(.44,.68,.72),vec3(1.,1.,.985),lit+.19*roller);
+  c=mix(c,vec3(.27,.66,.6),.42*smoothstep(.07,.62,foam));
+  c=mix(c,bubbles,f);
+ }
  c*=mix(vec3(.15,.22,.36),vec3(1.),day);
  c+=glow*(vec3(.17,.075,.12)+vec3(.51,.235,.15)*fres);
  // Light transmitted through the crest and warm reflection along its rim.
@@ -1697,18 +1813,32 @@ function lipSpray(dt,tail,course,d){
 }
 function highTrim(h,a){return h*Math.max(0,cos(a))}
 // Standard Gamepad API layout for Xbox controllers. Keep keyboard state independent.
-const padState={index:-1,buttons:0,trigger:false,combo:false,snapping:false,used:false};
+const padState={index:-1,id:'',buttons:0,trigger:false,combo:false,snapping:false,used:false,seen:false};
+let awaitPadNeutral=false;
+function clearPadInput(){
+ delete keys.pad;
+ Object.assign(padState,{buttons:0,trigger:false,combo:false,snapping:false});
+ awaitPadNeutral=padState.seen;
+}
+window.addEventListener('blur',clearPadInput);
+document.addEventListener('visibilitychange',clearPadInput);
+window.addEventListener('gamepaddisconnected',event=>{
+ if(event.gamepad.index===padState.index){
+  clearPadInput();
+  if(padState.used&&mode==='play')pause();
+ }
+});
 function stick(v){
  const magnitude=clamp((Math.abs(v||0)-.16)/.8,0,1);
  return magnitude?Math.sign(v)*magnitude:0;
 }
 // Gamepad menu cursor uses the same controls and events as the pointer.
 const padMenu={id:'ride',dir:0,next:0,blocked:false,playing:false,panel:false};
-const lookSigns={X:-1,Y:-1};
+const lookSigns={X:1,Y:1};
 for(const axis of ['X','Y']){
- const button=$('look'+axis),key='breakline.look.'+axis;
- try{if(localStorage.getItem(key)==='1')lookSigns[axis]=1}catch{}
- function label(){button.textContent='Look '+axis+' · '+(lookSigns[axis]<0?'Reversed':'Standard')}
+ const button=$('look'+axis),key='breakline.look.v2.'+axis;
+ try{if(localStorage.getItem(key)==='-1')lookSigns[axis]=-1}catch{}
+ function label(){button.textContent='Look '+(axis==='X'?'horizontal':'vertical')+' · '+(lookSigns[axis]<0?'Reversed':'Standard')}
  label();
  button.onclick=()=>{
   lookSigns[axis]*=-1;label();
@@ -1751,7 +1881,7 @@ function padNavigate(pad,pressed,buttons,pull){
   showPanel(!open);menu.panel=!open;padFocus(open?'toggle':'preset');return;
  }
  const list=open?['preset','clock',...inputs.map((_,i)=>'s'+i),'done']:
-  ['ride','camera','toggle','sound','fullscreen','fold','lookX','lookY','restart'];
+  ['ride','camera','toggle','sound','fullscreen','fold','lookX','lookY','perfToggle','renderScale','restart'];
  const node=$(menu.id);
  const index=list.indexOf(menu.id);
  if(pull&&!open&&mode==='ready'){start();padFocus(null);return}
@@ -1790,38 +1920,47 @@ function pollController(){
  let pads=[];
  try{pads=Array.from(navigator.getGamepads?.()||[]).filter(p=>p?.connected&&p.mapping==='standard')}catch{}
  const active=p=>p.buttons.some(b=>b.pressed)||p.axes.some(v=>Math.abs(v)>.25);
- const pad=pads.find(p=>p.index===padState.index&&active(p))||pads.find(active)||pads.find(p=>p.index===padState.index)||pads[0];
+ const pad=pads.find(p=>p.index===padState.index&&p.id===padState.id)||pads.find(active)||pads[0];
  const state=padState;
  delete keys.pad;
  if(!pad&&state.index===-1)return;
- if(!pad||pad.index!==state.index){
+ if(!pad||pad.index!==state.index||pad.id!==state.id){
+  clearPadInput();
   padFocus(null);padMenu.blocked=false;padMenu.dir=0;document.body.classList.toggle("controller",!!pad);
   if(state.used&&mode==='play')pause();
-  Object.assign(state,{index:pad?.index??-1,buttons:0,trigger:false,combo:false,snapping:false,used:false});
+  Object.assign(state,{index:pad?.index??-1,id:pad?.id,buttons:0,trigger:false,combo:false,snapping:false,used:false});
+  if(pad)state.seen=true;
   $('guide').hidden=!!pad;$('padGuide').hidden=!pad;
  }
  if(!pad)return;
  const buttons=pad.buttons.reduce((bits,b,i)=>b.pressed?bits|(1<<i):bits,0);
+ if(document.hidden||!document.hasFocus()){clearPadInput();return}
+ if(awaitPadNeutral){
+  const neutral=!buttons&&pad.axes.every(v=>Math.abs(v||0)<=.23)
+   &&(pad.buttons[6]?.value||0)<.18&&(pad.buttons[7]?.value||0)<.18;
+  if(neutral)awaitPadNeutral=false;
+  return;
+ }
  const pressed=buttons&~state.buttons;
  state.buttons=buttons;
  const axis=stick(pad.axes[0]),rt=pad.buttons[7]?.value||0;
  const trigger=rt>(state.trigger?.18:.35);
  const pull=trigger&&!state.trigger;
  state.trigger=trigger;
- if(document.hidden||!document.hasFocus())return;
  if(active(pad)||axis||trigger)state.used=true;
  padNavigate(pad,pressed,buttons,pull);
  if(pressed&(1<<3))cycle();
  if(pressed&(1<<11))centerEyes();
  // A held paddle stroke cannot fire a snap on takeoff. A fresh combination can.
  const combo=trigger&&Math.abs(axis)>(state.combo?.14:.30);
- if(!trigger||phase!=='ride')state.snapping=false;
+ if(!trigger||phase!=='ride'||mode!=='play')state.snapping=false;
  else if(combo&&!state.combo&&mode==='play')state.snapping=true;
  state.combo=combo;
  if(mode!=='play')return;
  keys.pad={axis,paddle:trigger&&phase==='paddle',brake:pad.buttons[6]?.value>.3,
   snap:state.snapping,look:lookSigns.X*stick(pad.axes[2]),tilt:lookSigns.Y*stick(pad.axes[3]),move:buttons&16,lean:buttons&32};
 }
+let previousHud;
 function frame(dt){
  pollController();
  let [h,tide,kt,dir,sw,period]=values,H=h*heightScale,steep=steepness();
@@ -1835,7 +1974,11 @@ function frame(dt){
  const paddling=phase==='paddle';
  document.body.classList.toggle('riding',!paddling);
  document.body.classList.toggle('paddling',paddling);
- $('hud').innerHTML=(paddling?'Lineup':Math.round(distance)+' m')+'<div>'+Math.round(Math.abs(pace)*movement*2.237)+' mph · '+$('local').textContent+'</div>';
+ const hud=(paddling?'Lineup':Math.round(distance)+' m')+'<div>'+Math.round(Math.abs(pace)*movement*2.237)+' mph · '+$('local').textContent+'</div>';
+ if(hud!==previousHud){
+  $('hud').innerHTML=hud;
+  previousHud=hud;
+ }
  if(!paddling&&(slow>1.9 || x< -138)){
  document.body.classList.remove('riding');mode='end';$('hud').hidden=true;$('intro').hidden=false;$('title').textContent=slow>1.4?'Back in the water':'Pier approach';$('summary').textContent=Math.round(distance)+' m along the wave  ·  '+rideTime.toFixed(1)+' seconds';$('ride').textContent='Paddle again   →'
  }}
@@ -1923,8 +2066,43 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-let last=performance.now();function loop(now){
- let dt=Math.min(.05,(now-last)/1000);last=now;
+const GAME_VERSION='V31';
+const performanceOverlay=$('perfHud');
+const perfToggle=$('perfToggle');
+const METRICS_WINDOW_MS=5000;
+let perfEnabled=false,frameSamples=[],metricsUpdated=0;
+try{perfEnabled=localStorage.getItem('breakline.performance')==='on'}catch{}
+function showMetrics(){
+ perfToggle.setAttribute('aria-pressed',String(perfEnabled));
+ perfToggle.textContent=perfEnabled?'Performance on':'Performance off';
+ performanceOverlay.hidden=!perfEnabled;
+ performanceOverlay.textContent=GAME_VERSION+' · Collecting frame times';
+ frameSamples=[];metricsUpdated=0;
+}
+showMetrics();
+perfToggle.onclick=()=>{
+ perfEnabled=!perfEnabled;
+ try{localStorage.setItem('breakline.performance',perfEnabled?'on':'off')}catch{}
+ showMetrics();
+};
+document.addEventListener('visibilitychange',()=>{showMetrics();last=undefined});
+function sampleFrame(now,elapsed){
+ if(!perfEnabled||document.hidden||elapsed<=0)return;
+ frameSamples.push([now,elapsed]);
+ while(frameSamples.length&&frameSamples[0][0]<now-METRICS_WINDOW_MS)frameSamples.shift();
+ if(now<metricsUpdated+500||!frameSamples.length)return;
+ metricsUpdated=now;
+ const times=frameSamples.map(([,ms])=>ms).sort((a,b)=>a-b);
+ const average=1000*times.length/times.reduce((a,b)=>a+b,0);
+ const p95=times[Math.ceil(times.length*.95)-1];
+ performanceOverlay.textContent=GAME_VERSION+' · '+average.toFixed(1)+' avg FPS · '+p95.toFixed(1)+' ms P95';
+}
+let last;
+function loop(now){
+ const elapsed=last===undefined?0:now-last;
+ const dt=Math.min(.05,elapsed/1000);
+ last=now;
+ sampleFrame(now,elapsed);
  if(mode==='play'||mode==='ready')time+=dt;
  frame(dt);requestAnimationFrame(loop)
 }requestAnimationFrame(loop)
