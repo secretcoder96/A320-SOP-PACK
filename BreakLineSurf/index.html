@@ -100,12 +100,12 @@ function(t,e){"object"==typeof exports&&"undefined"!=typeof module?e(exports):"f
 
 </script><script>
 // Travel is measured relative to the crest. Negative rail velocity drops down the face.
-let lipImpact=0;
+let lipImpact=0,railGrip=1;
 let loadTime=0,rail=0,pump=0,held=0,cycleState=null,pumps=0;
 let heading=0,spin=0,snapDirection=-1,pressed=false,pressure=0;
 let phase="paddle",stroke=0,rise=0,slow=0,contact=0;
 function clearRide(){
- lipImpact=0;
+ lipImpact=0;railGrip=1;
  descentSpeed=loadTime=rail=pump=held=pumps=heading=spin=pressure=0;
  cycleState=null;pressed=false;
  phase="paddle";stroke=rise=slow=contact=0;keys={};
@@ -240,18 +240,23 @@ function step(dt){
  const rate=(crossing?4.6:target?3.9:6.5)*(target&&!snapping?loadGain:1);
  const rateLimit=2.6*(target&&!snapping?loadGain:1);
  turn+=clamp((target-turn)*(1-Math.exp(-dt*rate)),-dt*rateLimit,dt*rateLimit);
- if(!snapping){
-  const speedFactor=clamp(pace/6,.28,1.45);
-  const curve=Math.tan(bankAngle())*(.82+1.14*Math.abs(turn))*Math.sqrt(speedFactor);
-  const desired=carveRate*1.4*carveGain*curve*rise;
-  spin+=(desired-spin)*(1-Math.exp(-dt*10));
-  heading+=spin*dt;
- }
  const foam=whitewater(x);
  const front=spillFront(x);
  const wet=clamp((d-front+1.65)/1.65,0,1);
  // Foam retains shoreward momentum. It has little organized flow along the crest.
  const aeration=foam*wet*wet*(3-2*wet)*clamp(-d/.75,0,1);
+ // Aerated water softens fin response under load. A loaded rail regains
+ // grip gradually when it reaches the clean face again.
+ const bankLoad=clamp(Math.abs(turn)/.72,0,1);
+ const targetGrip=1-aeration*(.09+.19*bankLoad)*clamp(pace/4.2,0,1);
+ railGrip+=(targetGrip-railGrip)*(1-Math.exp(-dt*(targetGrip<railGrip?8:4.8)));
+ if(!snapping){
+  const speedFactor=clamp(pace/6,.28,1.45);
+  const curve=Math.tan(bankAngle())*(.82+1.14*Math.abs(turn))*Math.sqrt(speedFactor);
+  const desired=carveRate*1.4*carveGain*curve*rise*railGrip;
+  spin+=(desired-spin)*(1-Math.exp(-dt*10));
+  heading+=spin*dt;
+ }
  const carry=foam*clamp((d+11)/4,0,1)*clamp((3.8-d)/2,0,1)*(.7+(1-.7)*wet*wet*(3-2*wet));
  const support=localWave(x)/(values[0]*heightScale);
  const forward=Math.cos(heading),cross=Math.sin(heading);
@@ -307,7 +312,7 @@ function step(dt){
   *clamp(support/.18,0,1)*clamp((localWave(x)-.2)/.14,0,1)*clamp((rideTime-3.2)/.6,0,1)*(1-contact);
  const cruise=trimSpeed*(.78+.28*support);
  const travel=pace+trim*clamp((pace/cruise-.45)*2,0,1)*(1.35*peelSpeed()-pace);
- const dx=advance*(travel+descentSpeed*(1-.58*aeration))*dt*movement*forward*(1-.45*pressure)*(1-.72*launch);
+ const dx=advance*(travel+descentSpeed*(1-.58*aeration)*railGrip)*dt*movement*forward*(1-.45*pressure)*(1-.72*launch);
  age+=dt*movement;x+=dx;distance+=Math.abs(dx);
  z+=crest(x)-old+dt*movement*rail;
  if(z-crest(x)>.22&&rail>.45&&cross>.18){kickOut();return}
@@ -2087,7 +2092,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V32';
+const GAME_VERSION='V33';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
