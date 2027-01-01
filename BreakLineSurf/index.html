@@ -1485,7 +1485,9 @@ function frame(dt){
  const anchor=new T.Vector3(patchX,0,patchZ+.31*tailSlide).applyQuaternion(board.quaternion);
  const chop=(.027+kt*.004)*(sin(3*x+2*u.t)*cos(4*z-u.t)+.5*sin(7*x+4*z+4*u.t)+.7*sin((x*sin(u.windDir)+z*cos(u.windDir))*2.2+3*u.t));
  Y+=rough*(chop*.64+.045*sin(.83*x+.6*z+1.6*u.t)*sin(.4*z-u.t))-.045;
- board.position.set(x,Y+.052*contact*Math.abs(turn),z-level*faceH*.56).sub(anchor);
+ // Seat the planing surface slightly deeper under rider weight, including the loaded rail.
+ const draft=rise*(.016+.006*turn*turn+.032*contact*Math.abs(turn));
+ board.position.set(x,Y+.052*contact*Math.abs(turn)-draft,z-level*faceH*.56).sub(anchor);
  // Compress over the back foot and counterbalance the slope with the torso.
  body.position.set(.055+.21*pressure,0,0);
  body.rotation.x=-.61*board.rotation.x-.14*turn;
