@@ -1231,6 +1231,7 @@ for(let i=0;i<72;i++){
   towel.rotation.x=.132;towel.rotation.y=.2*sin(i);
  }
 }
+const coastDetailRadii=new Map();
 // Split large batches along the shore so both cameras can cull offscreen spans.
 for(const geometry of [cube,ball,pole,leafGeo,canopy]){
  const chunks=new Map();
@@ -1251,6 +1252,16 @@ for(const geometry of [cube,ball,pole,leafGeo,canopy]){
    scene.remove(mesh);
   });
   batch.computeBoundingSphere();
+  if(geometry===ball||geometry===pole){
+   let maximumRadius=0;
+   for(const mesh of meshes){
+    const scale=mesh.scale;
+    // A pole's longitudinal segments and cap height do not change at lower detail.
+    const radius=geometry===ball?Math.max(scale.x,scale.y,scale.z):Math.max(scale.x,scale.z);
+    maximumRadius=Math.max(maximumRadius,radius);
+   }
+   coastDetailRadii.set(batch,maximumRadius);
+  }
   scene.add(batch);
  }
 }
@@ -1374,6 +1385,29 @@ const coastReflectionGeometry=new Map([
 const coastReflectionMeshes=scene.children
  .filter(mesh=>coastReflectionGeometry.has(mesh.geometry))
  .map(mesh=>({mesh,full:mesh.geometry,simple:coastReflectionGeometry.get(mesh.geometry)}));
+const coastDetail=coastReflectionMeshes.filter(({mesh})=>coastDetailRadii.has(mesh))
+ .map(entry=>({...entry,radius:coastDetailRadii.get(entry.mesh),coarse:false}));
+const coastDepthCenter=new T.Vector3();
+function renderMainView(){
+ const pixelsPerRadian=renderer.domElement.height*.5*camera.projectionMatrix.elements[5];
+ const useDetailLevels=!renderer.shadowMap.needsUpdate;
+ if(useDetailLevels)for(const entry of coastDetail){
+  const bounds=entry.mesh.boundingSphere;
+  coastDepthCenter.copy(bounds.center).applyMatrix4(camera.matrixWorldInverse);
+  const nearestDepth=-coastDepthCenter.z-bounds.radius;
+  const radiusPixels=nearestDepth>0?entry.radius*pixelsPerRadian/nearestDepth:Infinity;
+  // Switch only while the projected error in the rounded profile is subpixel.
+  const threshold=entry.coarse?6.8:5.6;
+  entry.coarse=radiusPixels<threshold;
+  if(entry.coarse)entry.mesh.geometry=entry.simple;
+ }
+ try{renderer.render(scene,camera)}
+ finally{
+  if(useDetailLevels)for(const entry of coastDetail){
+   if(entry.coarse)entry.mesh.geometry=entry.full;
+  }
+ }
+}
 const reflectedAim=new T.Vector3();
 const mirrorPose={position:new T.Vector3(Infinity,Infinity,Infinity),rotation:new T.Quaternion(),
  tide:NaN,aspect:0,fov:0,updated:-Infinity};
@@ -2256,9 +2290,9 @@ function frame(dt){
  surfAudio.update();compass();
  sky.material.uniforms.clock.value=time;
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
- reflectCoast(u.tide);cullOcean();cullBreakerSpray(u);sky.position.copy(camera.position);renderer.render(scene,camera)
+ reflectCoast(u.tide);cullOcean();cullBreakerSpray(u);sky.position.copy(camera.position);renderMainView()
 }
-const GAME_VERSION='V42';
+const GAME_VERSION='V43';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
