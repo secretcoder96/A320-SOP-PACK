@@ -2060,6 +2060,37 @@ function pollController(){
  keys.pad={axis,paddle:trigger&&phase==='paddle',brake:pad.buttons[6]?.value>.3,
   snap:state.snapping,look:lookSigns.X*stick(pad.axes[2]),tilt:lookSigns.Y*stick(pad.axes[3]),move:buttons&16,lean:buttons&32};
 }
+// Sample the mean rendered surface in the same rest coordinates as the ocean.
+function boardSurface(X,Z,u){
+ const smooth=T.MathUtils.smoothstep;
+ const span=u.period*4;
+ const line=shoreZ(u.base+X*u.sl);
+ const band=Math.floor((Z-line)/span+.5);
+ const peakInBand=u.br-band*u.peeling;
+ const north=X<-146;
+ const side=north?1-smooth(X,-163,-152):smooth(X,-140,-130);
+ const offset=north?-X-162-.81*(peakInBand+107):X-peakInBand;
+ const bend=frontBend(offset),d=Z-line-band*span-bend;
+ const width=offset<0?38:26+clamp((peakInBand+40)*.17,0,55);
+ const bore=side*smooth(-offset,0,10)*(1-smooth(-offset,39,117));
+ const shoulder=Math.exp(-((offset/width)**2));
+ const envelope=smooth(Z,-143,-131)*side*(shoulder+(1-shoulder)*.67*bore);
+ const waveWidth=d<0?u.steep+bore*1.6:7.6+bore*3.8;
+ const level=Math.exp(-((d/waveWidth)**2))*(1-smooth(Math.abs(d+bend),.33*span,.49*span))
+  *envelope*(1-.45*smooth(-offset,0,11));
+ const age=Math.max(0,-offset)/u.fall;
+ const front=-(u.steep+1.55)*(1-Math.exp(-.26*age*age));
+ const radius=.48+.21*u.H;
+ const roller=side*smooth(age,0,.82)*Math.exp(-.087*age-((d-front)/radius)**2);
+ const beach=Z+146+2.7*sin(X*.029)+1.25*sin(X*.092)+u.tide/.132;
+ const swash=.115*1.3*sin(u.t*1.7+.31*X)*(1-smooth(Math.abs(beach),0,7));
+ const ripple=.055*sin(.83*X+.6*Z+1.6*u.t)*sin(.4*Z-u.t)+.08*sin(Z*.5+X*.25+u.t);
+ return {
+  height:u.tide+u.H*level+Math.min(.68,.29*u.H)*roller+swash
+    +u.rough*ripple*smooth(1-level,0,.36),
+  z:Z-.56*u.H*level-.22*roller
+ };
+}
 let previousHud;
 function frame(dt){
  let [h,tide,kt,dir,sw,period]=values,H=h*heightScale,steep=steepness();
@@ -2086,15 +2117,16 @@ function frame(dt){
  let u={peel:peelSpeed(),screenY:renderer.domElement.height*.5,fall:fallTime()*peelSpeed(),t:time*movement,H,rough,sl:slope(),base:baseZ(),peeling:waveSpacing()*peelSpeed()/speed(),br:peak(),chop:kt,windDir:(dir-250)*rad,period,tide:tide*.3048,steep};
  for(let k in u)uniforms[k].value=u[k];
  water.position.set(x,0,z);
- const faceH=localWave(x);
- const lift=rollerLift(x,d);
- let Y=lift+u.tide+faceH*level+rough*.08*sin(z*.5+x*.25+u.t)+.065;
+ const surface=boardSurface(x,z,u);
+ // Preserve a small clearance and let the fine chop pass under the board.
+ const Y=surface.height+.02;
  // Board local -X is the nose, -Z the toe rail. Anchor under the rear foot.
  const angle=phase==='paddle'?1:launch;
  const line=Math.atan(slope())-.12;
  const course=heading+line+Math.atan2(sin(paddleYaw-line),cos(paddleYaw-line))*angle;
  const yawBoard=Math.PI-course;
- const faceTilt=Math.atan(clamp((rollerLift(x,d+.08)-rollerLift(x,d-.08))/.16-2*d*level*faceH/waveWidth(d,x-peak())**2,-.5,1.2));
+ const lower=boardSurface(x,z-.12,u),upper=boardSurface(x,z+.12,u);
+ const faceTilt=Math.atan(clamp((upper.height-lower.height)/Math.max(.1,upper.z-lower.z),-.5,1.2));
  const bank=bankAngle();
  board.rotation.order='YZX';
  board.rotation.y=yawBoard;
@@ -2104,11 +2136,9 @@ function frame(dt){
  const patchX=.06+.53*contact-.44*Math.abs(tailSlide);
  const patchZ=-.184*turn*(1-contact);
  const anchor=new T.Vector3(patchX,0,patchZ+.31*tailSlide).applyQuaternion(board.quaternion);
- const chop=(.027+kt*.004)*(sin(3*x+2*u.t)*cos(4*z-u.t)+.5*sin(7*x+4*z+4*u.t)+.7*sin((x*sin(u.windDir)+z*cos(u.windDir))*2.2+3*u.t));
- Y+=rough*(chop*.64+.045*sin(.83*x+.6*z+1.6*u.t)*sin(.4*z-u.t))-.045;
  // Seat the planing surface slightly deeper under rider weight, including the loaded rail.
  const draft=rise*(.016+.006*turn*turn+.032*contact*Math.abs(turn));
- board.position.set(x,Y+.052*contact*Math.abs(turn)-draft,z-level*faceH*.56-.22*lift/Math.min(.68,.29*H)).sub(anchor);
+ board.position.set(x,Y+.052*contact*Math.abs(turn)-draft,surface.z).sub(anchor);
  // Compress over the back foot and counterbalance the slope with the torso.
  body.position.set(.055+.21*pressure,0,0);
  body.rotation.x=-.61*board.rotation.x-.14*turn;
@@ -2165,7 +2195,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V36';
+const GAME_VERSION='V37';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
