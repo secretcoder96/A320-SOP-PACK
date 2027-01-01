@@ -743,13 +743,17 @@ function sandY(X,Z){
  const edge=146+2.7*sin(X*.029)+1.25*sin(X*.092);
  return Math.min(4.05,-.132*(Z+edge))+.055*sin(.74*X+.29*Z)*sin(.43*Z);
 }
-const sandGeo=new T.PlaneGeometry(2900,102,900,100).rotateX(-Math.PI/2);
-const sandPos=sandGeo.attributes.position;
-for(let i=0;i<sandPos.count;i++){
- const X=sandPos.getX(i),Z=sandPos.getZ(i)-171;
- sandPos.setXYZ(i,X,sandY(X,Z),Z);
+function makeSandGeometry(columns,rows){
+ const geometry=new T.PlaneGeometry(2900,102,columns,rows).rotateX(-Math.PI/2);
+ const positions=geometry.attributes.position;
+ for(let i=0;i<positions.count;i++){
+  const X=positions.getX(i),Z=positions.getZ(i)-171;
+  positions.setXYZ(i,X,sandY(X,Z),Z);
+ }
+ geometry.computeVertexNormals();
+ return geometry;
 }
-sandGeo.computeVertexNormals();
+const sandGeo=makeSandGeometry(900,100);
 const sandUniform={value:0};
 const sandMat=new T.MeshStandardMaterial({roughness:.94});
 sandMat.onBeforeCompile=s=>{
@@ -1276,6 +1280,16 @@ function lightScene(){
 // Low resolution planar reflection, reprojected as the camera moves.
 const mirror=new T.PerspectiveCamera(),reflection=new T.WebGLRenderTarget(512,288);
 uniforms.mirrorMap={value:reflection.texture};uniforms.mirrorVP={value:new T.Matrix4()};
+// Reuse the same instance positions and materials with simpler geometry in
+// the small reflection texture. The main view and cached shadows use full detail.
+const coastReflectionGeometry=new Map([
+ [sandGeo,makeSandGeometry(480,35)],
+ [pole,new T.CylinderGeometry(1,1,1,6)],
+ [ball,new T.SphereGeometry(1,8,5)]
+]);
+const coastReflectionMeshes=scene.children
+ .filter(mesh=>coastReflectionGeometry.has(mesh.geometry))
+ .map(mesh=>({mesh,full:mesh.geometry,simple:coastReflectionGeometry.get(mesh.geometry)}));
 const reflectedAim=new T.Vector3();
 const mirrorPose={position:new T.Vector3(Infinity,Infinity,Infinity),rotation:new T.Quaternion(),
  tide:NaN,aspect:0,fov:0,updated:-Infinity};
@@ -1291,9 +1305,6 @@ function reflectCoast(tide){
  if(!resized&&!moved&&mirrorPose.tide===tide&&mirrorPose.aspect===camera.aspect
    &&mirrorPose.fov===camera.fov&&!renderer.shadowMap.needsUpdate
    &&(mode!=='play'||now-mirrorPose.updated<66))return;
- mirrorPose.position.copy(camera.position);
- mirrorPose.rotation.copy(camera.quaternion);
- Object.assign(mirrorPose,{tide,aspect:camera.aspect,fov:camera.fov,updated:now});
  mirror.position.copy(camera.position);mirror.position.y=2*tide-camera.position.y;
  const aim=camera.getWorldDirection(reflectedAim);aim.y*=-1;
  mirror.up.set(0,1,0).applyQuaternion(camera.quaternion);mirror.up.y*=-1;
@@ -1305,7 +1316,17 @@ function reflectCoast(tide){
  // Exclude rider and ocean by rendering the coast layer alone.
 
  renderer.setRenderTarget(reflection);renderer.setClearColor(0x000000,0);
- renderer.render(scene,mirror);renderer.setRenderTarget(null);renderer.setClearColor(0x000000,1);
+ const simplify=!renderer.shadowMap.needsUpdate;
+ if(simplify)for(const {mesh,simple} of coastReflectionMeshes)mesh.geometry=simple;
+ try{renderer.render(scene,mirror)}
+ finally{
+  if(simplify)for(const {mesh,full} of coastReflectionMeshes)mesh.geometry=full;
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0x000000,1);
+ }
+ mirrorPose.position.copy(camera.position);
+ mirrorPose.rotation.copy(camera.quaternion);
+ Object.assign(mirrorPose,{tide,aspect:camera.aspect,fov:camera.fov,updated:now});
 }
 sun.layers.enable(1);ambient.layers.enable(1);
 uniforms.fall={value:1};
@@ -2066,7 +2087,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V31';
+const GAME_VERSION='V32';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
