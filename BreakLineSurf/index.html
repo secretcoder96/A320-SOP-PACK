@@ -60,9 +60,16 @@ body.paddling #hud{font-size:20px}
 @media(max-width:740px){body:not(.paddling):not(.riding) footer{display:flex;flex-wrap:wrap;gap:10px;bottom:2vh;font-size:11px}#intro{bottom:15vh;max-height:60vh}#windbox{max-width:160px}}
 #sound{margin-left:0}#sound[aria-pressed=true]{color:var(--lime)}
 @media(max-width:560px){header strong{display:none}#sound{white-space:nowrap}#camera{margin-left:0}header{justify-content:center}}
+#fullscreen{display:grid;place-items:center;flex:none;margin:0;padding:0;width:42px;height:42px}
+#fullscreen svg{display:block;width:19px;height:19px}
+#fullscreen[aria-pressed=true]{color:var(--lime)}
+#screenNote{position:fixed;top:15vh;right:3vw;background:#092933ed;border-radius:14px;padding:12px;z-index:10}
+@media(max-width:1020px){header small{display:none}}
+@media(max-width:650px){header strong,header>svg{display:none}header{justify-content:center}}
+@media(max-width:420px){header button{font-size:11px;padding:10px 6px}#fullscreen{width:32px;height:32px}header{gap:4px}}
 </style>
-<header><svg viewBox="0 0 48 32" fill="#dcff6b"><path d="M0 26C16 25 13 0 33 3Q44 4 46 16C36 4 19 20 40 26H29C21 24 21 16 25 12C17 16 20 27 0 26"/></svg><strong>BreakLineSurf</strong><small>San Diego County &nbsp; / &nbsp; 01</small><button id="camera">First person ▸</button><button id="toggle" aria-expanded="false" aria-controls="panel">☷ &nbsp; Conditions</button><button id="sound" aria-pressed="true" title="Toggle sound (M)">Sound on</button></header>
-<section id="intro"><small id="tag">Oceanside Pier &nbsp; / &nbsp; Southside</small><h1 id="title"></h1><p id="summary"></p><div id="guide"><em>Lineup</em> &nbsp; ↑ paddle · ← → steer · ↓ brake or reverse<br>Paddle toward shore to catch a wave and stand automatically.<br>Drive up the face with → to kick out.<br><em>First person</em> &nbsp; Drag to look · Shift-drag to move · Scroll to lean<br>I J K L look · Home resets · M sound · Esc pauses</div><button id="ride">Paddle out &nbsp; →</button></section>
+<header><svg viewBox="0 0 48 32" fill="#dcff6b"><path d="M0 26C16 25 13 0 33 3Q44 4 46 16C36 4 19 20 40 26H29C21 24 21 16 25 12C17 16 20 27 0 26"/></svg><strong>BreakLineSurf</strong><small>San Diego County &nbsp; / &nbsp; 01</small><button id="camera">First person ▸</button><button id="toggle" aria-expanded="false" aria-controls="panel">☷ &nbsp; Conditions</button><button id="sound" aria-pressed="true" title="Toggle sound (M)">Sound on</button><button id="fullscreen" title="Fullscreen (F)" aria-label="Fullscreen" aria-pressed="false" aria-keyshortcuts="F"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path id="corners" d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></header><div id="screenNote" role="status" hidden></div>
+<section id="intro"><small id="tag">Oceanside Pier &nbsp; / &nbsp; Southside</small><h1 id="title"></h1><p id="summary"></p><div id="guide"><em>Lineup</em> &nbsp; ↑ paddle · ← → steer · ↓ brake or reverse<br>Paddle toward shore to catch a wave and stand automatically.<br>Drive up the face with → to kick out.<br><em>First person</em> &nbsp; Drag to look · Shift-drag to move · Scroll to lean<br>I J K L look · Home resets · M sound · F fullscreen · Esc pauses</div><button id="ride">Paddle out &nbsp; →</button></section>
 <div id="hud" hidden></div>
 <footer><span><kbd>←</kbd><kbd>→</kbd>Carve</span><span><kbd>Shift</kbd>Stall</span><span><kbd>C</kbd>Snap</span><span><kbd>V</kbd>View</span><span><kbd>Enter</kbd>Start / pause</span><span><kbd>R</kbd>Reset</span></footer>
 <div id="windbox"><button id="fold" aria-expanded="true">Wind <span id="reading"></span> ⌃</button><div id="dial"><div id="ring"><i>N</i><i>E</i><i>S</i><i>W</i></div><div id="needle"></div></div></div>
@@ -224,7 +231,9 @@ function step(dt){
   heading+=spin*dt;
  }
  const foam=whitewater(x);
- const carry=foam*clamp((d+11)/4,0,1)*clamp((3.8-d)/2,0,1);
+ const front=spillFront(x);
+ const wet=clamp((d-front+1.65)/1.65,0,1);
+ const carry=foam*clamp((d+11)/4,0,1)*clamp((3.8-d)/2,0,1)*(.7+(1-.7)*wet*wet*(3-2*wet));
  const support=localWave(x)/(values[0]*heightScale);
  const forward=Math.cos(heading),cross=Math.sin(heading);
  const face=clamp((d+10)/5,0,1)*clamp((2.1-d)/2.6,0,1);
@@ -252,7 +261,8 @@ function step(dt){
  // Ease out for a committed climb. Countersteering back toward shore keeps the catch.
  const commit=clamp((cross-.79)/.14,0,1)*driveUp*clamp(1+turn*3,0,1);
  const impact=d<0?carry*(2-carry)*(1-commit):0;
- const surge=clamp((-2.65-d)*2.5,-5,4)+push*.16;
+ const crestPush=Math.sqrt(9.81*localWave(x))*Math.exp(-((d-front)**2)/1.7);
+ const surge=clamp((-2.65-d)*2.5-.25*crestPush,-5,4)+push*.16;
  const across=baseline+(surge-baseline)*impact;
  rail+=(across-rail)*(1-Math.exp(-dt*(8-2*pressure+impact*(rail>0?10:3))));
  if(!stall)pace+=Math.max(0,3.6-pace)*(1-Math.exp(-dt*impact*2.3));
@@ -260,9 +270,9 @@ function step(dt){
  // Apply the trim speed only to alongshore travel. Leave V15's rail
  // momentum, pump impulse, steering and cross-face velocity intact.
  const trim=clamp((forward-.85)/.15,0,1)*clamp(1-4*Math.abs(turn),0,1)*face*(1-foam)
-  *clamp(support/.18,0,1)*clamp((rideTime-3.2)/.6,0,1)*(1-contact);
+  *clamp(support/.18,0,1)*clamp((localWave(x)-.2)/.14,0,1)*clamp((rideTime-3.2)/.6,0,1)*(1-contact);
  const cruise=trimSpeed*(.78+.28*support);
- const travel=pace+trim*clamp((pace/cruise-.45)*2,0,1)*(1.25*peelSpeed()-pace);
+ const travel=pace+trim*clamp((pace/cruise-.45)*2,0,1)*(1.35*peelSpeed()-pace);
  const dx=advance*(travel+descentSpeed)*dt*movement*forward*(1-.45*pressure)*(1-.72*launch);
  age+=dt*movement;x+=dx;distance+=Math.abs(dx);
  z+=crest(x)-old+dt*movement*rail;
@@ -276,6 +286,21 @@ function bankAngle(){return turn*(.65+.055*pressure)}
 function south(X){
  const t=clamp((X+140)/10,0,1);
  return t*t*(3-2*t);
+}
+// Age since the travelling break reached X, scaled by gravity fall time.
+// The spill accelerates down the face before becoming a slower shallow-water bore.
+function fallTime(){return Math.sqrt(2*heightScale*values[0]/9.81)}
+function spillFront(X){
+ const elapsed=Math.max(0,(peak()-X)/peelSpeed());
+ const q=elapsed/fallTime();
+ return -(steepness()+1.55)*(1-Math.exp(-.26*q*q));
+}
+function rollerLift(X,d){
+ const ageInFalls=Math.max(0,(peak()-X)/(peelSpeed()*fallTime()));
+ const edge=d-spillFront(X);
+ const a=clamp(ageInFalls/.82,0,1),decay=Math.exp(-.087*ageInFalls);
+ const radius=.48+.21*values[0]*heightScale;
+ return Math.min(.68,.29*values[0]*heightScale)*south(X)*a*a*(3-2*a)*decay*Math.exp(-(edge*edge)/(radius*radius));
 }
 function whitewater(X){
  const behind=peak()-X;
@@ -429,7 +454,34 @@ function compass(){
  $('arrow').style.transform='rotate('+dir+'deg)';
  $('needle').hidden=!v;
 }
+const fullButton=$('fullscreen'),rootElement=document.documentElement;
+const isFull=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
+const expandIcon=$('corners').getAttribute('d');
+let screenTimer;
+function syncScreen(){
+ const active=isFull();
+ fullButton.setAttribute('aria-pressed',String(active));
+ fullButton.title=active?'Exit fullscreen (F)':'Fullscreen (F)';
+ $('corners').setAttribute('d',active?'M9 4V9H4M20 9H15V4M15 20V15H20M4 15H9V20':expandIcon);
+ $('screenNote').hidden=true;
+}
+function screenHelp(){
+ const note=$('screenNote');
+ note.textContent='Fullscreen unavailable here. Open the game in a separate browser tab or use your browser’s fullscreen control.';
+ note.hidden=false;clearTimeout(screenTimer);screenTimer=setTimeout(()=>note.hidden=true,5200);
+}
+async function toggleScreen(){
+ try{
+  if(isFull())await (document.exitFullscreen||document.webkitExitFullscreen).call(document);
+  else await (rootElement.requestFullscreen||rootElement.webkitRequestFullscreen).call(rootElement);
+ }catch{screenHelp()}
+}
+fullButton.onclick=toggleScreen;
+for(const event of ['fullscreenchange','webkitfullscreenchange'])document.addEventListener(event,syncScreen);
+for(const event of ['fullscreenerror','webkitfullscreenerror'])document.addEventListener(event,screenHelp);
 onkeydown=e=>{
+ if(e.code==='KeyF'&&!e.metaKey&&!e.ctrlKey&&!e.altKey){e.preventDefault();if(!e.repeat)toggleScreen();return}
+ if(e.target===fullButton&&e.code==='Enter')return;
  if(e.code==='KeyM'){if(!e.repeat)surfAudio.toggle();return}
  if(e.target.id==='sound'&&e.code==='Enter')return;
  if(e.code==='Escape'){if(!$('panel').hidden)showPanel(false);else if(mode==='play')pause();else if(mode==='paused')start();return}
@@ -565,7 +617,13 @@ for(let n=0;n<85;n++){
   post(tar,pier+j*1.15,1.8,Z,.27,10);
   for(let i=0;i<4;i++)box(wood,pier+j*4.5,8.38,Z+i*1.75,.14,1.25,.14);
   box(wood,pier,4.2,Z,.26,8.72,.25).rotation.z=j*1.07;
-  if(n%4===0)box(wood,pier+j*3.94,4.1,Z+3.5,.23,8.1,.23).rotation.x=j*1.04;
+  // Long diagonal bracing between successive pile caps, visible from the lineup.
+  if(n<84){
+   box(n%3?0x75624e:0x91816e,pier+j*4.15,4.24,Z+3.5,.19,8.06,.29).rotation.x=1.048;
+   box(0x473b30,pier+j*4.06,2.22,Z+3.5,.19,.22,7.3);
+   if(n%4===1)box(0x635441,pier+j*3.69,4.24,Z+3.5,.2,8.06,.26).rotation.x=-1.048;
+   for(const y of [2.25,6.16])post(0x252c2d,pier+j*3.9,y,Z,.35,.16);
+  }
   if(n%3===1){
    post(0x293532,pier+j*4.4,9.96,Z,.09,4.3);
    post(0x293532,pier+j*4.4,11.95,Z,.23,.24);
@@ -602,6 +660,19 @@ for(const Z of [96,136]){
 box(wood,pier,7.6,390,33,.65,35);
 box(cream,pier,10.6,392,18,5.5,25);
 hip(pier,13.35,392,21,27,3,0x655145);
+for(let i=-2;i<=2;i++){
+ for(let k=-2;k<=2;k++)post(tar,pier+i*7,2.22,390+k*7,.41,10.3);
+ box(0x30525e,pier+i*3.46,11.12,379.4,3.16,2.8,.26);
+}
+for(let k=-3;k<=3;k++){
+ box(0x39616c,pier+9.07,11.14,392+k*3.34,.18,2.8,3);
+ box(cream,pier+9.22,11.14,392+k*3.34,.09,2.8,.11);
+}
+for(let j of [-1,1]){
+ box(wood,pier+j*16,8.94,390,.17,.16,35);
+ box(wood,pier,8.94,390+j*17,32,.16,.17);
+ for(let i=-10;i<=10;i++)box(wood,pier+j*16,8.33,390+i*1.65,.11,1.32,.11);
+}
 // A sloping foreshore with a darker intertidal strip and wind ripples.
 function sandY(X,Z){
  const edge=146+2.7*sin(X*.029)+1.25*sin(X*.092);
@@ -630,6 +701,9 @@ sandMat.onBeforeCompile=s=>{
  float ridges=.5+.5*sin(7.*p.y+1.3*sin(p.x*1.7)+.73*p.x);
  float dry=smoothstep(.16,1.24,beach.y-seaHeight+.06*sin(p.x));
  vec3 sand=mix(vec3(.34,.245,.16),vec3(.86,.68,.46),dry);
+ float wrack=abs(beach.y-seaHeight-.56-.1*sin(.24*p.x)-.045*sin(1.13*p.x));
+ sand*=1.-.25*(1.-smoothstep(.015,.14,wrack))*(.6+grain);
+ sand+=vec3(.038,.032,.021)*sin(.83*p.y+.26*sin(.65*p.x))*dry;
  sand*=.96+.13*grain+.053*ridges+.04*sin(.4*p.y+.19*p.x);
  float track=abs(p.y+172.+.6*sin(.08*p.x));
  sand*=1.-.15*(1.-smoothstep(.07,.22,abs(track-.79)));
@@ -713,6 +787,8 @@ function hotel(X,Z,w,floors,paint,style){
    box(rand()<.18?0xa99274:rand()<.46?teal:0x344c56,cx,y,face+.17,bay-1.07,2.45,.1);
    box(white,cx,y,face+.25,.094,2.6,.09);
    box(white,cx,y+.84,face+.25,bay-.69,.1,.09);
+   if((i*7+j*11)%5<2)box(0xbcb7a4,cx-.72,y-.12,face+.237,.65,2.17,.04);
+   if(j===0&&i%3===1)box(style?0x486667:0xbd7756,cx,y+1.2,face+.96,bay-.12,.14,1.9).rotation.x=.2;
    if(j>0 && (style!==2||i%3!==1)){
     box(white,cx,y-1.46,face+.92,bay,.21,2);
     box(0x716b61,cx,y-1.6,face+.91,bay,.08,1.85);
@@ -1026,8 +1102,48 @@ function station(X,Z,number){
  plaque.position.set(X,deck+.68,Z+1.29);scene.add(plaque);
 }
 for(let i=-3;i<=10;i++)station(-78+92*i,-165+sin(i*2)*1.2,String(i+5));
+// Weathered seaward fascia, ladder landings, lookout louvers and red rescue cabinets.
+for(let i=0;i<84;i++){
+ const Z=-180.5+i*7;
+ box([0x856549,0x997356,0x8e694c,0x76593e][i%4],pier+4.77,7.62,Z,.16,.47,6.94);
+ box(0x342b26,pier+4.71,7.32,Z,.13,.105,7);
+ for(const v of [-2.6,2.6])box(0x343631,pier+4.88,7.58,Z+v,.065,.45,.12);
+ if(i%11===5){
+  for(const k of [-1,1])post(0xb5b6ab,pier+4.98,4.72,Z+k*.39,.06,8.27);
+  for(let j=0;j<21;j++)box(0xa49b88,pier+5,1+j*.36,Z,.1,.064,.81);
+  box(0xb84129,pier+4.61,8.55,Z+1.15,.4,.86,.65);
+ }
+}
+for(const k of [-1,1]){
+ box(0x9ebcb9,pier+5,10.43,26+k*2.17,3.86,4.5,.13);
+ box(0x38616c,pier+5,11.05,26+k*2.27,2.9,1.64,.08);
+ for(let j=-1;j<=1;j++)box(cream,pier+5+j*.88,11.05,26+k*2.34,.08,1.65,.07);
+}
+for(let j=0;j<16;j++)box(0xabc5c2,pier+6.94,8.38+j*.273,26,.14,.25,4.1);
+for(let j=-1;j<=1;j++){
+ box(cream,pier+7.06,10.93,26+j*1.09,.12,1.81,1.03);
+ box(0x244557,pier+7.14,10.93,26+j*1.09,.08,1.62,.89);
+ box(cream,pier+7.2,11.15,26+j*1.09,.06,.07,.92);
+}
+for(let k=0;k<4;k++)box(0x405159,pier+5,18.4+k*.45,26,.14,.073,2.1-k*.32);
+part(scene,ball,0xe4dfd1,pier+3.9,17.19,26,.55,.65,.55);
+// Windbreaks, striped beach shades, towels and drift lines along the dry sand.
+const canopy=new T.ConeGeometry(1,1,12,1,true);
+for(let i=0;i<72;i++){
+ const X=-302+9.3*i+2*sin(i*12),Z=-168+3.4*cos(i*15);
+ if(Math.abs(X+146)<15||Math.abs((X+78)/92-Math.round((X+78)/92))<.08||sin(i*4)<-.44)continue;
+ const h=sandY(X,Z),paint=[0x2b737b,0xdd7144,0xedb648,0x7298b3,0xc96b59][i%5];
+ post(wood,X,h+.88,Z,.035,2.24);
+ part(scene,canopy,paint,X,h+1.99,Z,1.42,.63,1.42);
+ part(scene,canopy,cream,X,h+2.13,Z,.87,.39,.87);
+ for(let k=0;k<2;k++){
+  const dx=X+1.76*k-.48;
+  const towel=box(k?cream:paint,dx,sandY(dx,Z+1)+.072,Z+1,.87,.045,1.92);
+  towel.rotation.x=.132;towel.rotation.y=.2*sin(i);
+ }
+}
 // Batch repeating scenery to keep draw calls low.
-for(let geometry of [cube,ball,pole,leafGeo]) {
+for(let geometry of [cube,ball,pole,leafGeo,canopy]) {
  const list=scene.children.filter(o=>o.geometry===geometry);
  const batch=new T.InstancedMesh(geometry,new T.MeshStandardMaterial(),list.length);
  list.forEach((m,i)=>{m.updateMatrix();batch.setMatrixAt(i,m.matrix);batch.setColorAt(i,m.material.color);scene.remove(m)});
@@ -1097,15 +1213,34 @@ function reflectCoast(tide){
  renderer.render(scene,mirror);renderer.setRenderTarget(null);renderer.setClearColor(0x000000,1);
 }
 sun.layers.enable(1);ambient.layers.enable(1);
+uniforms.fall={value:1};
 const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  uniforms,side:T.DoubleSide,
- vertexShader:`uniform float peeling,rough,t,H,sl,base,br,chop,windDir,period,tide,steep;
- varying vec3 pos;varying float foam,level;
+ vertexShader:`uniform float fall,peeling,rough,t,H,sl,base,br,chop,windDir,period,tide,steep;
+ varying vec3 pos;varying float foam,level,roller,spillDepth;
+ #ifdef EJECTA
+ uniform float peel,screenY;
+ varying float opacity;
+ #endif
  void main(){
  vec3 p=(modelMatrix*vec4(position,1.)).xyz;
  float span=period*4.;
+ #ifdef EJECTA
+ // Each short airborne arc is anchored to the point where the lip collapsed.
+ float flight=fract(position.z+t/(.36+.37*position.y));
+ float lag=flight*(.36+.37*position.y);
+ p.x=br-peel*lag-.14-46.*position.x*position.x;
+ float falls=(br-p.x)/fall;
+ float toe=-(steep+1.55)*(1.-exp(-.26*falls*falls));
+ float bow=3.2*(1.-exp(-(p.x-br)*(p.x-br)/1600.));
+ #endif
  float raw=base+p.x*sl;
  float line=raw>=-80.?raw:-126.+46.*exp((raw+80.)/46.);
+ #ifdef EJECTA
+ float scatterSeed=fract(position.z*76.42);
+ float strip=fract(position.y*77.3);
+ p.z=line+bow+mix(toe,0.,strip*strip)+1.13*(scatterSeed-.5);
+ #endif
  float band=floor((p.z-line)/span+.5);
  float offset=p.x-br+band*peeling;
  // One south peak per swell. A separate, later north peak peels away from the pilings.
@@ -1126,11 +1261,20 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  level=shape*envelope*(1.-.45*breaking);
  float localH=H*envelope*(1.-.45*breaking);
  float noise=sin(3.*p.x+2.*t)*cos(p.z*4.-t)+.5*sin(7.*p.x+p.z*4.+4.*t);
- float feather=1.-smoothstep(-5.,0.,offset);
- float lip=smoothstep(.934,1.,shape)*(.025+.91*feather);
- float wash=smoothstep(-1.,8.,-offset)*smoothstep(-12.,-3.,r)*(1.-smoothstep(.3,5.8,r));
- wash*=.94+.12*sin(p.x*1.6+2.*t)*sin(2.3*p.z+t);
- foam=max(lip,wash)*smoothstep(.04,.72,envelope);
+ // Gravity-scaled age and front match spillFront and rollerLift in physics.js.
+ float age=max(0.,-offset)/fall;
+ float front=-(steep+1.55)*(1.-exp(-.26*age*age));
+ float edge=r-front;
+ float radius=.48+.21*H;
+ float lobe=.15*sin(2.7*p.x+3.3*t)+.09*sin(6.1*p.x-2.8*t);
+ float distanceToFoam=(edge+lobe)/radius;
+ float decay=exp(-.087*age);
+ roller=side*smoothstep(0.,.82,age)*decay*exp(-distanceToFoam*distanceToFoam);
+ spillDepth=edge;
+ float lip=smoothstep(.949,.999,shape)*(1.-smoothstep(-.3,2.4,offset));
+ float wash=smoothstep(0.,.64,age)*smoothstep(-1.63,.28,distanceToFoam)
+   *(1.-smoothstep(.3,2.8+min(8.,age*.84),r))*exp(-.041*age);
+ foam=max(max(.86*lip,1.23*wash),roller*1.38)*smoothstep(.025,.54,envelope);
  float beach=p.z+146.+2.7*sin(p.x*.029)+1.25*sin(p.x*.092)+tide/.132;
  float surge=1.3*sin(t*1.7+.31*p.x)+.42*noise;
  foam=max(foam,(1.-smoothstep(.7,3.7,abs(beach-1.4+surge)))*.94);
@@ -1140,12 +1284,28 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  float crossSea=.055*sin(.83*p.x+.6*p.z+1.6*t)*sin(.4*p.z-t);
  float chopY=capillary+crossSea+(.027+chop*.004)*(noise+.7*sin(w*2.2+3.*t))+.08*sin(p.z*.5+p.x*.25+t);
  // Fade displacement at the apex. Surface texture cannot move the peak.
- float turbulence=rough*chopY+foam*.15*noise;
+ float tumble=sin(4.8*p.x+2.8*r+5.7*t)*sin(5.5*r+6.3*t)+.55*noise;
+ float turbulence=rough*chopY+foam*(.073*tumble+.038*noise);
  p.y=tide+localH*shape+clamp(turbulence,-.22*H,.22*H)*smoothstep(0.,.36,1.-level);
+ p.y+=min(.68,.29*H)*roller*(1.+.26*tumble);
  p.y+=.115*surge*(1.-smoothstep(0.,7.,abs(beach)));
- p.z-=shape*localH*.56+.08*foam*noise;
- pos=p;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}`,
- fragmentShader:`varying vec3 pos; varying float foam,level;uniform float rough,t,day,glow,tide;uniform vec3 lightDir;uniform sampler2D mirrorMap;uniform mat4 mirrorVP;uniform vec4 boardPose;
+ p.z-=shape*localH*.56+.08*foam*noise+.22*roller;
+ #ifdef EJECTA
+ float pulse=4.*flight*(1.-flight);
+ float power=smoothstep(.04,.68,age)*exp(-.095*age)*side;
+ p.y+=pulse*(.09+.63*position.y*position.y)*power*min(1.45,H*.57);
+ p.z+=lag*(.14*chop*cos(windDir)-1.22*position.y);
+ p.x-=lag*(.12*chop*sin(windDir)+.32*(strip-.5));
+ vec4 eye=viewMatrix*vec4(p,1.);
+ float size=screenY*projectionMatrix[1][1]*(scatterSeed>.67?.19:.031)/max(.5,-eye.z);
+ gl_PointSize=clamp(size,1.,32.);
+ opacity=power*pulse*(scatterSeed>.67?.23:.79)*smoothstep(.35,2.,-eye.z)*min(1.,size);
+ gl_Position=projectionMatrix*eye;
+ #else
+ pos=p;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
+ #endif
+ }`,
+ fragmentShader:`varying vec3 pos; varying float foam,level,roller,spillDepth;uniform float rough,t,day,glow,tide;uniform vec3 lightDir;uniform sampler2D mirrorMap;uniform mat4 mirrorVP;uniform vec4 boardPose;
  float hash(vec2 p){vec3 a=fract(p.xyx*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
  void main(){
@@ -1156,7 +1316,7 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  N=normalize(N+rough*vec3(.32*(n-.5),0.,.19*(noise(uv*11.)-.5)));
  vec3 R=reflect(-V,N);
  float fres=pow(1.-clamp(dot(N,V),0.,1.),3.);
- vec3 c=mix(vec3(.018,.215,.285),vec3(.03,.66,.585),level*.87+.09+(n-.5)*rough*.20);
+ vec3 c=mix(vec3(.018,.187,.249),vec3(.022,.48,.396),level*.87+.09+(n-.5)*rough*.20);
  c=mix(c,vec3(.56,.82,.91),fres*.87);
  vec4 proj=mirrorVP*vec4(pos.x,max(pos.y,tide),pos.z,1.);
  vec2 coord=proj.xy/max(.001,proj.w)*.5+.5;
@@ -1169,13 +1329,22 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  c+=glitter*vec3(1.,.91,.7)*(.6+1.5*n);
  c*=1.-.25*(1.-smoothstep(3.,8.,abs(pos.x+146.+n-.5)))*step(pos.z,408.);
  
- float f=smoothstep(.76,1.13,foam+n*.76+.12*sin(uv.x*4.+uv.y*6.));
- c=mix(c,vec3(.73,.9,.94)+.21*n,f);
+ // Advect blown foam in the wave frame. Smaller scales tear holes in the trailing wash.
+ vec2 froth=vec2(pos.x,spillDepth+.93*t);
+ float curl=noise(froth*1.55+.43*n);
+ float fizz=noise(froth*7.6+curl*2.);
+ float fine=noise(froth*31.+2.*fizz);
+ float lace=1.-smoothstep(.04,.23,abs(fizz-.5+.6*(fine-.5)));
+ float f=smoothstep(.57,.99,foam+.49*(curl-.5)+.32*(n-.5)+.14*lace+.22*(fine-.5));
+ float lit=clamp(.52+.44*dot(N,lightDir)+.22*(n-.5)+.21*(fizz-.5)+.27*(fine-.5),0.,1.);
+ vec3 bubbles=mix(vec3(.44,.68,.72),vec3(1.,1.,.985),lit+.19*roller);
+ c=mix(c,vec3(.27,.66,.6),.42*smoothstep(.07,.62,foam));
+ c=mix(c,bubbles,f);
  c*=mix(vec3(.15,.22,.36),vec3(1.),day);
  c+=glow*(vec3(.17,.075,.12)+vec3(.51,.235,.15)*fres);
  // Light transmitted through the crest and warm reflection along its rim.
  float glass=1.-smoothstep(.15,.86,rough);
- c+=glass*vec3(.01,.19,.17)*level*level*(1.-f)*(.55+.45*glow);
+ c+=glass*vec3(.01,.12,.105)*level*level*(1.-f)*(.55+.45*glow);
  c+=vec3(.46,.36,.28)*smoothstep(.90,1.,level)*(.25+.75*glow);
  c+=glow*vec3(.28,.21,.17)*f;
  // Contact shadow follows the deck, with a feathered edge under the rails.
@@ -1187,9 +1356,24 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
  
 
  vec3 horizon=mix(vec3(.065,.09,.18),vec3(.77,.88,.92),day)+glow*vec3(.39,.18,.14);
- gl_FragColor=vec4(mix(c,horizon,smoothstep(22.,195.,distance(pos,cameraPosition))),1.);}`
+ gl_FragColor=vec4(mix(c,horizon,smoothstep(38.,445.,distance(pos,cameraPosition))),1.);}`
 }));
 water.frustumCulled=false;scene.add(water);
+// Reuse the complete wave profile for the spray emitted by the breaking section.
+uniforms.peel={value:0};uniforms.screenY={value:0};
+const frothGeo=new T.BufferGeometry();
+const seeds=Float32Array.from({length:14400*3},()=>rand());
+frothGeo.setAttribute('position',new T.BufferAttribute(seeds,3));
+const breakerSpray=new T.Points(frothGeo,new T.ShaderMaterial({
+ uniforms,defines:{EJECTA:1},transparent:true,depthWrite:false,
+ vertexShader:water.material.vertexShader,
+ fragmentShader:`uniform float day;varying float opacity;
+ void main(){
+  float edge=1.-smoothstep(.04,.5,length(gl_PointCoord-.5));
+  gl_FragColor=vec4(mix(vec3(.24,.37,.47),vec3(.965,.995,1.),day),opacity*edge);
+ }`
+}));
+breakerSpray.frustumCulled=false;scene.add(breakerSpray);
 const board=group(scene),body=group(board),suit=0x142332,skin=0xad6346;
 function oval(parent,color,...a){return part(parent,ball,color,...a)}
 // 6'6" x 20.63" x 2.63". Reference outline, round pin tail.
@@ -1371,7 +1555,7 @@ const mist=document.createElement('canvas');mist.width=mist.height=32;
  brush.fillStyle=drop;brush.fillRect(0,0,32,32);
  let spray=new T.Points(trail,new T.PointsMaterial({map:new T.CanvasTexture(mist),color:0xf2ffff,size:.046,depthWrite:false,transparent:true,opacity:.75}));spray.frustumCulled=false;scene.add(spray);
 // A rotating tail sweeps out a sheet. Each droplet keeps its own release velocity.
-const capacity=7200,plume=new T.BufferGeometry();
+const capacity=22000,plume=new T.BufferGeometry();
 const flecks=new Float32Array(capacity*3),motion=new Float32Array(capacity*3);
 const life=new Float32Array(capacity),detail=new Float32Array(capacity*2);
 plume.setAttribute('position',new T.BufferAttribute(flecks,3).setUsage(T.DynamicDrawUsage));
@@ -1395,11 +1579,13 @@ const scatter=new T.Points(plume,new T.ShaderMaterial({
  }`
 }));
 scatter.frustumCulled=false;scene.add(scatter);
-let airborne=0,emission=0;
+// Extra droplets form a curved sheet at fin release. Larger sprites are drifting mist.
+const snapMist=new Float32Array(capacity);
+let airborne=0,emission=0,burst=0;
 const previousTail=new T.Vector3();
 function lipSpray(dt,tail,course,d){
  const live=mode==='play'?dt:0;
- if(mode==='ready'||phase==='paddle'){airborne=emission=0}
+ if(mode==='ready'||phase==='paddle'){airborne=emission=burst=0}
  const smooth=T.MathUtils.smoothstep;
  const bite=smooth(Math.abs(turn),.28,.86)*smooth(Math.abs(spin),.35,1.95);
  const force=rise*smooth(d,-2.8,-.92)*Math.max(bite,pressure)
@@ -1411,6 +1597,7 @@ function lipSpray(dt,tail,course,d){
   emission--;
   if(airborne>=capacity)continue;
   const i=airborne++,j=3*i;
+  snapMist[i]=0;
   const t=random(),arc=course-spin*live*t;
   const strength=(.44+.56*Math.sqrt(force))*(.58+.44*Math.sqrt(random()));
   const angle=.83+random()*.7;
@@ -1424,20 +1611,64 @@ function lipSpray(dt,tail,course,d){
   life[i]=.52+strength*.61+random()*.27;
   detail[2*i]=random()<.21?.042+.042*random():.004+.010*random();
  }
+ if(snap&&pressure>0&&phase==='ride'){
+  const lip=smooth(d,-3.4,-.8);
+  const load=rise*pressure*smooth(pace,1.4,6.2)*(.24+.76*lip);
+  const release=smooth(snap.t,.12,.34)*(1-smooth(snap.t,.53,.8));
+  burst+=live*load*release*34500;
+  // Spread across the outside rail without spinning the airborne sheet with the nose.
+  const delta=heading-snap.start;
+  while(burst>=1){
+   burst--;
+   if(airborne>=capacity)continue;
+   const i=airborne++,j=3*i,t=random();
+   // A narrow launch sheet curls back as the tail rotates. The rim fragments first.
+   const fan=random(),mist=random()<.19;
+   const arc=course-delta*.72-spin*live*t*.28;
+   const phaseAtRelease=snap.t-t*live;
+   const rib=.045*sin(34*fan+phaseAtRelease*15)+.021*sin(61*fan-11*phaseAtRelease);
+   const angle=.37+1.03*fan+rib;
+   const jet=(3.1+5.4*Math.sqrt(load))*(random()<.76?.93+.08*random():.4+.58*random());
+   const outside=-snapDirection;
+   const spread=jet*cos(angle);
+   const side=outside*(.79*spread+.35+.56*random());
+   const back=1.25+.62*spread+.42*random();
+   flecks[j]=tail.x+t*(previousTail.x-tail.x)+.1*(random()-.5);
+   flecks[j+1]=tail.y+.055+.06*random();
+   flecks[j+2]=tail.z+t*(previousTail.z-tail.z)+.1*(random()-.5);
+   motion[j]=-side*sin(arc)-back*cos(arc)+.16*pace*cos(course);
+   motion[j+1]=jet*sin(angle)*.95;
+   motion[j+2]=side*cos(arc)-back*sin(arc)-travel*.97;
+   life[i]=.5+.64*fan+.36*random();
+   detail[2*i]=mist?.043+.039*random():.006+.011*random();
+   snapMist[i]=mist?.84+.34*random():.13;
+  }
+ }else burst=0;
  previousTail.copy(tail);
+ const breeze=-.35*values[2]*sin((values[3]-250)*rad),shore=-.35*wind();
  let n=0;
  for(let i=0;i<airborne;i++){
   const remaining=life[i]-live;
   if(remaining<=0)continue;
   const j=i*3,k=n*3;
   life[n]=remaining;
+  const drag=snapMist[n]=snapMist[i];
+  if(drag){
+   const drift=1-Math.exp(-drag*live);
+   motion[j]+=(breeze-motion[j])*drift;
+   motion[j+1]*=1-drift*.48;
+   motion[j+2]+=(shore-motion[j+2])*drift;
+  }
   motion[j+1]-=9.81*live;
   for(let a=0;a<3;a++){
    motion[k+a]=motion[j+a];
    flecks[k+a]=flecks[j+a]+motion[k+a]*live;
   }
   const radius=detail[2*n]=detail[2*i];
-  detail[2*n+1]=(radius>.04?.21:.87)*smooth(remaining,0,.38);
+  // Fade only snap mist that passes in front of the rider in chase view.
+  const sightline=drag>.8&&view===0?.2+.8*smooth(
+    (flecks[k]-x)*cos(course+.51)+(flecks[k+2]-tail.z)*sin(course+.51),-1.8,.35):1;
+  detail[2*n+1]=(drag>.8?.175*sightline:radius>.04?.21:.87)*smooth(remaining,0,.38);
   n++;
  }
  airborne=n;plume.setDrawRange(0,n);
@@ -1463,17 +1694,18 @@ function frame(dt){
  }}
  lightScene();sandUniform.value=tide*.3048;
  const rough=surfaceRoughness(+$('clock').value,kt,wind());
- let u={t:time*movement,H,rough,sl:slope(),base:baseZ(),peeling:waveSpacing()*peelSpeed()/speed(),br:peak(),chop:kt,windDir:(dir-250)*rad,period,tide:tide*.3048,steep};
+ let u={peel:peelSpeed(),screenY:renderer.domElement.height*.5,fall:fallTime()*peelSpeed(),t:time*movement,H,rough,sl:slope(),base:baseZ(),peeling:waveSpacing()*peelSpeed()/speed(),br:peak(),chop:kt,windDir:(dir-250)*rad,period,tide:tide*.3048,steep};
  for(let k in u)uniforms[k].value=u[k];
  water.position.set(x,0,z);
  const faceH=localWave(x);
- let Y=u.tide+faceH*level+rough*.08*sin(z*.5+x*.25+u.t)+.065;
+ const lift=rollerLift(x,d);
+ let Y=lift+u.tide+faceH*level+rough*.08*sin(z*.5+x*.25+u.t)+.065;
  // Board local -X is the nose, -Z the toe rail. Anchor under the rear foot.
  const angle=phase==='paddle'?1:launch;
  const line=Math.atan(slope())-.12;
  const course=heading+line+Math.atan2(sin(paddleYaw-line),cos(paddleYaw-line))*angle;
  const yawBoard=Math.PI-course;
- const faceTilt=Math.atan(clamp(-2*d*level*faceH/waveWidth(d,x-peak())**2,-.5,1.2));
+ const faceTilt=Math.atan(clamp((rollerLift(x,d+.08)-rollerLift(x,d-.08))/.16-2*d*level*faceH/waveWidth(d,x-peak())**2,-.5,1.2));
  const bank=bankAngle();
  board.rotation.order='YZX';
  board.rotation.y=yawBoard;
@@ -1487,7 +1719,7 @@ function frame(dt){
  Y+=rough*(chop*.64+.045*sin(.83*x+.6*z+1.6*u.t)*sin(.4*z-u.t))-.045;
  // Seat the planing surface slightly deeper under rider weight, including the loaded rail.
  const draft=rise*(.016+.006*turn*turn+.032*contact*Math.abs(turn));
- board.position.set(x,Y+.052*contact*Math.abs(turn)-draft,z-level*faceH*.56).sub(anchor);
+ board.position.set(x,Y+.052*contact*Math.abs(turn)-draft,z-level*faceH*.56-.22*lift/Math.min(.68,.29*H)).sub(anchor);
  // Compress over the back foot and counterbalance the slope with the torso.
  body.position.set(.055+.21*pressure,0,0);
  body.rotation.x=-.61*board.rotation.x-.14*turn;
