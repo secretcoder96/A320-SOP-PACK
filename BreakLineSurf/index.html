@@ -183,8 +183,10 @@ function paddle(dt){
  const target=effort<0?-1.05:2.4*stroke;
  pace+=(target-pace)*(1-Math.exp(-dt*(effort<0?6:4.5)));
  age+=dt*movement;
- x=clamp(x+dt*movement*pace*Math.cos(paddleYaw),-136,Math.max(1050,x));
- z=clamp(z+dt*movement*pace*Math.sin(paddleYaw),-133,95);
+ // If a kick-out starts outside the lineup limits, let the rider paddle
+ // back into bounds without jumping positions or moving farther out.
+ x=clamp(x+dt*movement*pace*Math.cos(paddleYaw),Math.min(-136,x),Math.max(1050,x));
+ z=clamp(z+dt*movement*pace*Math.sin(paddleYaw),Math.min(-133,z),Math.max(95,z));
  const relative=z-shoreZ(baseZ()+x*slope());
  if(relative>waveSpacing()*.5)bandIndex++;
  if(relative< -waveSpacing()*.5 && baseZ()+x*slope()>-80)bandIndex--;
@@ -2300,7 +2302,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();cullBreakerSpray(u);sky.position.copy(camera.position);renderMainView()
 }
-const GAME_VERSION='V44';
+const GAME_VERSION='V45';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
