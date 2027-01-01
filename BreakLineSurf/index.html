@@ -1256,15 +1256,48 @@ for(const m of scene.children)if(m.isMesh&&m!==sky){
 let lastSun=-1;
 const uniforms={};
 for(let name of ['peeling','rough','t','H','sl','base','br','chop','windDir','period','tide','steep'])uniforms[name]={value:0};
-// Concentrate vertices on the surfable face, coarsen toward the horizon.
-function oceanMesh(){
- const mesh=new T.PlaneGeometry(2,2,480,360).rotateX(-Math.PI/2);
- const a=mesh.attributes.position;
- for(let i=0;i<a.count;i++){
-  const u=a.getX(i),v=a.getZ(i);
-  a.setXYZ(i,29*u+220*u**5+825*u**15,0,20*v+200*v**5+820*v**15);
+// Keep the same nonuniform grid, but partition it for camera culling.
+const oceanColumns=480,oceanRows=360,oceanTileSize=60;
+const oceanView=new T.Frustum(),oceanViewProjection=new T.Matrix4(),oceanWorldBounds=new T.Box3();
+function oceanTile(column,row,material){
+ const columns=oceanTileSize+1;
+ const positions=new Float32Array(columns*columns*3);
+ const indices=new Uint16Array(oceanTileSize*oceanTileSize*6);
+ let vertex=0,index=0;
+ for(let j=0;j<=oceanTileSize;j++){
+  const v=Math.fround(2*(row+j)/oceanRows-1);
+  for(let i=0;i<=oceanTileSize;i++){
+   const u=Math.fround(2*(column+i)/oceanColumns-1);
+   positions[vertex++]=29*u+220*u**5+825*u**15;
+   positions[vertex++]=0;
+   positions[vertex++]=20*v+200*v**5+820*v**15;
+   if(i<oceanTileSize&&j<oceanTileSize){
+    const a=j*columns+i,b=a+columns,c=b+1,d=a+1;
+    indices.set([a,b,d,b,c,d],index);
+    index+=6;
+   }
+  }
  }
- return mesh;
+ const geometry=new T.BufferGeometry();
+ geometry.setAttribute('position',new T.BufferAttribute(positions,3));
+ geometry.setIndex(new T.BufferAttribute(indices,1));
+ geometry.computeBoundingBox();
+ const bounds=geometry.boundingBox.clone();
+ // Vertex displacement can move the surface outside its flat bounds.
+ bounds.min.y=-2;bounds.max.y=10;
+ bounds.min.z-=4;bounds.max.z+=4;
+ const mesh=new T.Mesh(geometry,material);
+ mesh.frustumCulled=false;
+ return {mesh,bounds};
+}
+function cullOcean(){
+ camera.updateMatrixWorld();
+ oceanViewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+ oceanView.setFromProjectionMatrix(oceanViewProjection);
+ for(const {mesh,bounds} of oceanTiles){
+  oceanWorldBounds.copy(bounds).translate(water.position);
+  mesh.visible=oceanView.intersectsBox(oceanWorldBounds);
+ }
 }
 for(const k of ['lightDir','day','glow'])uniforms[k]=sky.material.uniforms[k];
 function lightScene(){
@@ -1335,7 +1368,7 @@ function reflectCoast(tide){
 }
 sun.layers.enable(1);ambient.layers.enable(1);
 uniforms.fall={value:1};
-const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
+const oceanMaterial=new T.ShaderMaterial({
  uniforms,side:T.DoubleSide,
  vertexShader:`uniform float fall,peeling,rough,t,H,sl,base,br,chop,windDir,period,tide,steep;
  varying vec3 pos;varying float foam,level,roller,spillDepth;
@@ -1519,8 +1552,16 @@ const water=new T.Mesh(oceanMesh(),new T.ShaderMaterial({
 
  vec3 horizon=mix(vec3(.065,.09,.18),vec3(.77,.88,.92),day)+glow*vec3(.39,.18,.14);
  gl_FragColor=vec4(mix(c,horizon,smoothstep(38.,445.,distance(pos,cameraPosition))),1.);}`
-}));
-water.frustumCulled=false;scene.add(water);
+}); 
+const water=new T.Group(),oceanTiles=[];
+for(let row=0;row<oceanRows;row+=oceanTileSize){
+ for(let column=0;column<oceanColumns;column+=oceanTileSize){
+  const tile=oceanTile(column,row,oceanMaterial);
+  oceanTiles.push(tile);
+  water.add(tile.mesh);
+ }
+}
+scene.add(water);
 // Reuse the complete wave profile for the spray emitted by the breaking section.
 uniforms.peel={value:0};uniforms.screenY={value:0};
 const frothGeo=new T.BufferGeometry();
@@ -1528,7 +1569,7 @@ const seeds=Float32Array.from({length:14400*3},()=>rand());
 frothGeo.setAttribute('position',new T.BufferAttribute(seeds,3));
 const breakerSpray=new T.Points(frothGeo,new T.ShaderMaterial({
  uniforms,defines:{EJECTA:1},transparent:true,depthWrite:false,
- vertexShader:water.material.vertexShader,
+ vertexShader:oceanMaterial.vertexShader,
  fragmentShader:`uniform float day;varying float opacity;
  void main(){
   float edge=1.-smoothstep(.04,.5,length(gl_PointCoord-.5));
@@ -2090,9 +2131,9 @@ function frame(dt){
  surfAudio.update();compass();
  sky.material.uniforms.clock.value=time;
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
- reflectCoast(u.tide);sky.position.copy(camera.position);renderer.render(scene,camera)
+ reflectCoast(u.tide);cullOcean();sky.position.copy(camera.position);renderer.render(scene,camera)
 }
-const GAME_VERSION='V33';
+const GAME_VERSION='V34';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
