@@ -282,11 +282,11 @@ function moveBoard(dt){
  const breakAge=(peak()-x)/(peelSpeed()*fallTime());
  const activeLip=clamp(breakAge/.85,0,1)*clamp((3.2-breakAge)/1.65,0,1);
  const lipEdge=d-front;
- const inLip=activeLip*Math.exp(-(lipEdge*lipEdge)/.92)*clamp(-d/.28,0,1);
+ const lipWidth=.52+.22*values[0]*heightScale;
+ const inLip=activeLip*Math.exp(-((lipEdge/lipWidth)**2))*clamp(-d/.28,0,1);
  // The front sweeps shoreward as it ages. Sample its relative approach at
  // the board, including whether the surfer is outrunning the breaking point.
- const fallSpeed=(steepness()+1.55)*.52*Math.max(0,breakAge)
-  *Math.exp(-.26*breakAge*breakAge)/fallTime();
+ const fallSpeed=spillApproachSpeed(breakAge,values[0]*heightScale,steepness())/fallTime();
  const peelFactor=clamp(1-pace*forward/peelSpeed(),0,1.55);
  const closingSpeed=Math.max(0,rail+fallSpeed*peelFactor);
  const lipLoadTarget=inLip*clamp(.17+closingSpeed/3.8,0,1)*clamp(localWave(x)/1.5,.3,1);
@@ -315,11 +315,19 @@ function moveBoard(dt){
  // Ease out for a committed climb. Countersteering back toward shore keeps the catch.
  const commit=clamp((cross-.79)/.14,0,1)*driveUp*clamp(1+turn*3,0,1);
  const impact=d<0?carry*(2-carry)*(1-commit):0;
- const crestPush=Math.sqrt(9.81*localWave(x))*Math.exp(-((d-front)**2)/1.7);
- const surge=clamp((-2.65-d)*2.5-.25*crestPush,-5,4)+push*.16;
- const across=baseline+(surge-baseline)*impact-1.15*lipImpact;
+ const flow=breakerFlow(localWave(x),breakAge,values[1]*.3048);
+ const crestPush=flow.waterSpeed*Math.exp(-((d-front)**2)/1.7);
+ const surge=clamp((-2.65-d)*2.5-.82*crestPush,-5,4)+push*.16;
+ const atBore=baseline+(surge-baseline)*impact;
+ // Convert the water's ground velocity to the wave-relative rail frame.
+ // Partial coupling allows the rider to retain control and leave the foam.
+ const rawDepthLine=baseZ()+x*slope();
+ const crestShoreSpeed=speed()*(rawDepthLine>=-80?1:Math.exp((rawDepthLine+80)/46));
+ const advectiveRail=crestShoreSpeed-flow.waterSpeed;
+ const coupling=.16*impact*wet;
+ const across=atBore+(advectiveRail-atBore)*coupling-1.15*lipImpact;
  rail+=(across-rail)*(1-Math.exp(-dt*(8-2*pressure+impact*(rail>0?10:3))));
- if(!stall)pace+=Math.max(0,3.6-.48*aeration-pace)*(1-Math.exp(-dt*impact*2.3));
+ if(!stall)pace+=Math.max(0,3.6-.84*aeration-pace)*(1-Math.exp(-dt*impact*2.3));
  const old=crest(x);
  // Apply the trim speed only to alongshore travel. Leave V15's rail
  // momentum, pump impulse, steering and cross-face velocity intact.
@@ -350,16 +358,39 @@ function washCover(edge,height){
  const position=clamp((edge/radius+1.63)/1.91,0,1);
  return position*position*(3-2*position);
 }
+// Shallow-water hydraulic jump into still water. Depth is an estimate from
+// the breaker index and tide. Jump height decays as the broken wave ages.
+function breakerFlow(height,age,tideMetres){
+ const ahead=Math.max(.4,height/.78+.22*tideMetres);
+ const rise=.32*height*(1-Math.exp(-3*Math.max(0,age)))*Math.exp(-.18*Math.max(0,age));
+ const behind=ahead+rise;
+ const frontSpeed=Math.sqrt(9.81*behind*(ahead+behind)/(2*ahead));
+ // Conservation of volume across the jump, expressed in the ground frame.
+ const waterSpeed=frontSpeed*rise/behind;
+ return {ahead,behind,frontSpeed,waterSpeed};
+}
+// Once the roller reaches the lower face, the shallower tongue of whitewater
+// continues ahead of it. Its additional spread slows as the bore dissipates.
+function spillReach(age,height,steep){
+ const runout=Math.max(0,age-1.6);
+ return -(steep+1.55)*(1-Math.exp(-.26*age*age))
+  -(.70+.16*height)*(1-Math.exp(-.19*runout*runout));
+}
+function spillApproachSpeed(age,height,steep){
+ const q=Math.max(0,age),runout=Math.max(0,q-1.6);
+ return (steep+1.55)*.52*q*Math.exp(-.26*q*q)
+  +(.70+.16*height)*.38*runout*Math.exp(-.19*runout*runout);
+}
 function spillFront(X){
  const elapsed=Math.max(0,(peak()-X)/peelSpeed());
  const q=elapsed/fallTime();
- return -(steepness()+1.55)*(1-Math.exp(-.26*q*q));
+ return spillReach(q,values[0]*heightScale,steepness());
 }
 function rollerLift(X,d){
  const ageInFalls=Math.max(0,(peak()-X)/(peelSpeed()*fallTime()));
  const edge=d-spillFront(X);
  const a=clamp(ageInFalls/.82,0,1),decay=Math.exp(-.087*ageInFalls);
- const radius=.48+.21*values[0]*heightScale;
+ const radius=(.48+.21*values[0]*heightScale)*(edge>0?1.46:1);
  return Math.min(.68,.29*values[0]*heightScale)*south(X)*a*a*(3-2*a)*decay*Math.exp(-(edge*edge)/(radius*radius));
 }
 function whitewater(X){
@@ -1516,25 +1547,39 @@ function reflectCoast(tide){
 }
 sun.layers.enable(1);ambient.layers.enable(1);
 uniforms.fall={value:1};
+uniforms.foamDrift={value:0};
 const oceanMaterial=new T.ShaderMaterial({
  uniforms,side:T.DoubleSide,
  vertexShader:`uniform float fall,peeling,rough,t,H,sl,base,br,chop,windDir,period,tide,steep;
- varying vec3 pos;varying float foam,level,roller,spillDepth;
+ varying vec3 pos;varying float foam,level,roller,spillDepth,foamFilm,whitewaterAge;
  varying vec2 swellSlope; varying float crestSlopeHint;
  #ifdef EJECTA
  uniform float peel,screenY;
  varying float opacity;
  #endif
+ float spillReach(float age){
+  float runout=max(0.,age-1.6);
+  return -(steep+1.55)*(1.-exp(-.26*age*age))
+    -(.70+.16*H)*(1.-exp(-.19*runout*runout));
+ }
+ float spillApproachSpeed(float age){
+  float runout=max(0.,age-1.6);
+  return (steep+1.55)*.52*age*exp(-.26*age*age)
+    +(.70+.16*H)*.38*runout*exp(-.19*runout*runout);
+ }
  void main(){
  vec3 p=(modelMatrix*vec4(position,1.)).xyz;
  float span=period*4.;
  #ifdef EJECTA
- // Each short airborne arc is anchored to the point where the lip collapsed.
- float flight=fract(position.z+t/(.36+.37*position.y));
- float lag=flight*(.36+.37*position.y);
- p.x=br-peel*lag-.14-46.*position.x*position.x;
- float falls=(br-p.x)/fall;
- float toe=-(steep+1.55)*(1.-exp(-.26*falls*falls));
+ // Young lip mist stays near the crest. The heavier droplets rise from the rolling toe.
+ float feather=smoothstep(.75,.76,position.x);
+ float lifetime=mix(.28+.46*position.y,.24+.22*position.y,feather);
+ float flight=fract(position.z+t/lifetime);
+ float lag=flight*lifetime;
+ float seedX=mix(position.x/.76,(position.x-.76)/.24,feather);
+ p.x=br-peel*lag+mix(-.22-37.*seedX*seedX,1.7-3.8*seedX,feather);
+ float falls=max(0.,br-p.x)/fall;
+ float toe=spillReach(falls);
  float bow=3.2*(1.-exp(-(p.x-br)*(p.x-br)/1600.));
  #endif
  float raw=base+p.x*sl;
@@ -1542,7 +1587,8 @@ const oceanMaterial=new T.ShaderMaterial({
  #ifdef EJECTA
  float scatterSeed=fract(position.z*76.42);
  float strip=fract(position.y*77.3);
- p.z=line+bow+mix(toe,0.,strip*strip)+1.13*(scatterSeed-.5);
+ p.z=line+bow+mix(toe+(.14+.75*strip)*(1.+.22*H),-.14,feather)
+   +mix(.67,.19,feather)*(scatterSeed-.5);
  #endif
  float band=floor((p.z-line)/span+.5);
  float offset=p.x-br+band*peeling;
@@ -1563,23 +1609,48 @@ const oceanMaterial=new T.ShaderMaterial({
  float width=r<0.?steep+bore*1.6:7.6+3.8*bore;
  float q=r/width;
  float shape=exp(-q*q)*(1.-smoothstep(.33*span,.49*span,abs(r+bend)));
- level=shape*envelope*(1.-.45*breaking);
- float localH=H*envelope*(1.-.45*breaking);
- float noise=sin(3.*p.x+2.*t)*cos(p.z*4.-t)+.5*sin(7.*p.x+p.z*4.+4.*t);
  // Gravity-scaled age and front match spillFront and rollerLift in physics.js.
  float age=max(0.,-offset)/fall;
- float front=-(steep+1.55)*(1.-exp(-.26*age*age));
+ // The standing face settles after the lip lands. The toe then makes up
+ // most of the visible height in the broken section.
+ float settling=clamp((age-.46)/1.86,0.,1.);
+ float residual=1.-.55*settling*settling*(3.-2.*settling);
+ float crestEnvelope=envelope*(1.-.45*breaking)*residual;
+ float localH=H*crestEnvelope;
+ level=shape*crestEnvelope;
+ float noise=sin(3.*p.x+2.*t)*cos(p.z*4.-t)+.5*sin(7.*p.x+p.z*4.+4.*t);
+ float front=spillReach(age);
  float edge=r-front;
  float radius=.48+.21*H;
- float lobe=.15*sin(2.7*p.x+3.3*t)+.09*sin(6.1*p.x-2.8*t);
+ float lobeScale=smoothstep(.08,1.1,age)*exp(-.025*age)*min(1.45,.69+.25*H);
+ float broadLobe=lobeScale*.26*sin(1.14*offset+3.1*age-2.3*t);
+ float lobe=broadLobe+lobeScale*(.12*sin(3.4*p.x-3.1*t)+.05*sin(6.1*p.x-2.8*t));
  float distanceToFoam=(edge+lobe)/radius;
+ float rollerRadius=radius*mix(1.,1.46,step(0.,edge+lobe));
+ float rollerDistance=(edge+lobe)/rollerRadius;
  float decay=exp(-.087*age);
- roller=side*smoothstep(0.,.82,age)*decay*exp(-distanceToFoam*distanceToFoam);
- spillDepth=edge;
- float lip=smoothstep(.949,.999,shape)*(1.-smoothstep(-.3,2.4,offset));
- float wash=smoothstep(0.,.64,age)*smoothstep(-1.63,.28,distanceToFoam)
-   *(1.-smoothstep(.3,2.8+min(8.,age*.84),r))*exp(-.041*age);
- foam=max(max(.86*lip,1.23*wash),roller*1.38)*smoothstep(.025,.54,envelope);
+ float billow=.88+.12*sin(1.73*p.x+2.44*age-3.1*t);
+ roller=side*smoothstep(0.,.82,age)*decay*exp(-rollerDistance*rollerDistance);
+ spillDepth=edge+lobe;
+ whitewaterAge=age;
+ float featherWidth=.105+.064*H;
+ float featherDistance=(r+.10)/featherWidth;
+ float lip=exp(-featherDistance*featherDistance)
+   *(1.-smoothstep(.1,2.4,offset))*(1.-smoothstep(.8,2.4,age));
+ float submergedWash=smoothstep(0.,.64,age)*smoothstep(-1.28,.35,distanceToFoam);
+ float wash=submergedWash*(1.-smoothstep(.3,2.8+min(8.,age*.84),r))
+   *(.72*exp(-.079*age)+.28*exp(-.023*age));
+ float leadingWash=smoothstep(.39,2.1,age)*exp(-.067*age)
+   *smoothstep(-3.25,-.95,distanceToFoam)*(1.-smoothstep(-.1,1.2,distanceToFoam));
+ foam=max(max(.75*lip,1.15*wash),max(1.06*leadingWash,roller*(1.21+.23*billow)))
+      *smoothstep(.025,.54,envelope);
+ // Let thin foam run farther toward shore than the thicker roller. The exposed
+ // water between patches connects the broken section to the inside swash.
+ float apron=(.85+.25*H)*(1.-exp(-.44*age))+.15*min(8.,age);
+ float apronMask=smoothstep(-apron-.92,-.16,edge+lobe);
+ float backwash=1.-smoothstep(.2,3.4+min(7.,age*.65),r);
+ foamFilm=apronMask*backwash*smoothstep(.38,2.35,age)*exp(-.033*age)
+          *smoothstep(.025,.54,envelope);
  float beach=p.z+146.+2.7*sin(p.x*.029)+1.25*sin(p.x*.092)+tide/.132;
  float surge=1.3*sin(t*1.7+.31*p.x)+.42*noise;
  foam=max(foam,(1.-smoothstep(.7,3.7,abs(beach-1.4+surge)))*.94);
@@ -1589,22 +1660,26 @@ const oceanMaterial=new T.ShaderMaterial({
  float crossSea=.055*sin(.83*p.x+.6*p.z+1.6*t)*sin(.4*p.z-t);
  float chopY=capillary+crossSea+(.027+chop*.004)*(noise+.7*sin(w*2.2+3.*t))+.08*sin(p.z*.5+p.x*.25+t);
  // Fade displacement at the apex. Surface texture cannot move the peak.
- float tumble=sin(4.8*p.x+2.8*r+5.7*t)*sin(5.5*r+6.3*t)+.55*noise;
- float turbulence=rough*chopY+foam*(.073*tumble+.038*noise);
+ float tumble=sin(2.35*p.x+1.45*r+4.7*t)*sin(3.9*r+5.1*t)+.29*noise;
+ float turbulence=rough*chopY+foam*(.048*tumble+.021*noise);
  p.y=tide+localH*shape+clamp(turbulence,-.22*H,.22*H)*smoothstep(0.,.36,1.-level);
- p.y+=min(.68,.29*H)*roller*(1.+.26*tumble);
+ p.y+=min(.68,.29*H)*roller*(1.+.22*tumble*billow);
  p.y+=.115*surge*(1.-smoothstep(0.,7.,abs(beach)));
  p.z-=shape*localH*.56+.08*foam*noise+.22*roller;
  #ifdef EJECTA
  float pulse=4.*flight*(1.-flight);
- float power=smoothstep(.04,.68,age)*exp(-.095*age)*side;
- p.y+=pulse*(.09+.63*position.y*position.y)*power*min(1.45,H*.57);
- p.z+=lag*(.14*chop*cos(windDir)-1.22*position.y);
- p.x-=lag*(.12*chop*sin(windDir)+.32*(strip-.5));
+ float collapse=smoothstep(.02,.62,age)*exp(-.245*age);
+ float crestMist=(1.-smoothstep(1.1,4.8,abs(offset+1.1)))*(1.-smoothstep(.3,1.9,age));
+ float power=mix(collapse,crestMist*.62,feather)*side;
+ p.y+=pulse*mix(.10+.63*position.y*position.y,.17+.27*position.y,feather)
+      *min(1.55,H*.62)*smoothstep(.03,.55,power);
+ p.z+=lag*(.16*chop*cos(windDir)-mix(.85*position.y,.23,feather));
+ p.x-=lag*(.14*chop*sin(windDir)+.32*(strip-.5));
  vec4 eye=viewMatrix*vec4(p,1.);
- float size=screenY*projectionMatrix[1][1]*(scatterSeed>.67?.19:.031)/max(.5,-eye.z);
+ float mist=step(.44,scatterSeed);
+ float size=screenY*projectionMatrix[1][1]*mix(.024,mix(.26,.18,feather),mist)/max(.5,-eye.z);
  gl_PointSize=clamp(size,1.,32.);
- opacity=power*pulse*(scatterSeed>.67?.23:.79)*smoothstep(.35,2.,-eye.z)*min(1.,size);
+ opacity=power*pulse*mix(.60,.16,mist)*smoothstep(.35,2.,-eye.z)*min(1.,size);
  gl_Position=projectionMatrix*eye;
  #else
  // Differentiate the main profile and the mean foam roller. The mean omits
@@ -1614,14 +1689,16 @@ const oceanMaterial=new T.ShaderMaterial({
  float crestSlope=lineSlope+.004*offset*exp(-offset*offset/1600.)*offsetSign;
  float profileZ=-2.*q/width*localH*shape;
  float shoulderX=-2.*u/shoulderWidth*exp(-u*u)*H*shape*side
-                *(1.-breaking*.45)*(1.-.67*bore)*offsetSign;
- float rollerZ=-2.*distanceToFoam/radius*roller;
- float frontX=(steep+1.55)*.52*age*exp(-.26*age*age)*offsetSign/fall;
+                *(1.-breaking*.45)*residual*(1.-.67*bore)*offsetSign;
+ float settlingX=.55*6.*settling*(1.-settling)*offsetSign/(1.86*fall);
+ float faceX=shoulderX+settlingX*H*shape*envelope*(1.-.45*breaking);
+ float rollerZ=-2.*rollerDistance/rollerRadius*roller;
+ float frontX=spillApproachSpeed(age)*offsetSign/fall;
  float rollerX=-rollerZ*(crestSlope+frontX);
  float rollerHeight=min(.68,.29*H);
- float yX=shoulderX-profileZ*crestSlope+rollerHeight*rollerX;
+ float yX=faceX-profileZ*crestSlope+rollerHeight*rollerX;
  float yZ=profileZ+rollerHeight*rollerZ;
- float dispX=.56*(shoulderX-profileZ*crestSlope)+.22*rollerX;
+ float dispX=.56*(faceX-profileZ*crestSlope)+.22*rollerX;
  float dispZ=.56*profileZ+.22*rollerZ;
  float dz=max(.24,1.-dispZ);
  swellSlope=vec2(yX+yZ*dispX/dz,yZ/dz);
@@ -1629,8 +1706,8 @@ const oceanMaterial=new T.ShaderMaterial({
  pos=p;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
  #endif
  }`,
- fragmentShader:`varying vec3 pos; varying float foam,level,roller,spillDepth;
- varying vec2 swellSlope; varying float crestSlopeHint;uniform float rough,t,day,glow,tide;uniform vec3 lightDir;uniform sampler2D mirrorMap;uniform mat4 mirrorVP;uniform vec4 boardPose;
+ fragmentShader:`varying vec3 pos; varying float foam,level,roller,spillDepth,foamFilm,whitewaterAge;
+ varying vec2 swellSlope; varying float crestSlopeHint;uniform float rough,t,day,glow,tide,foamDrift;uniform vec3 lightDir;uniform sampler2D mirrorMap;uniform mat4 mirrorVP;uniform vec4 boardPose;
  float hash(vec2 p){vec3 a=fract(p.xyx*.1031);a+=dot(a,a.yzx+33.33);return fract((a.x+a.y)*a.z);}
  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);}
  void main(){
@@ -1669,27 +1746,37 @@ const oceanMaterial=new T.ShaderMaterial({
  c+=glitter*vec3(1.,.91,.7)*(.6+1.5*n);
  c*=1.-.25*(1.-smoothstep(3.,8.,abs(pos.x+146.+n-.5)))*step(pos.z,408.);
  
- // Separate the dense roller from streaks that drift and spread behind it.
- // Use the screen footprint to remove fizz that is too fine to resolve.
- vec2 froth=vec2(pos.x+.16*t,spillDepth+.93*t);
+ vec2 froth=vec2(pos.x+.12*t,pos.z+foamDrift*t);
+ // Advect the thin surface foam with the water. Keep the billows on the bore.
+ vec2 rollerUV=vec2(pos.x+.19*t,spillDepth-.56*t);
  float foamFootprint=max(length(dFdx(froth)),length(dFdy(froth)));
  float cells=1.-smoothstep(.30,.92,foamFootprint*7.6);
  float bubblesDetail=1.-smoothstep(.26,.78,foamFootprint*28.);
  float f=0.;
- if(foam>.085){
-  vec2 stretched=froth*vec2(1.28,.82);
-  float curl=noise(stretched*1.55+.43*n);
+ if(max(foam,foamFilm)>.035){
+  float collapse=smoothstep(.11,.66,roller);
+  float curl=noise(rollerUV*vec2(1.02,1.82)+.36*n);
+  vec2 stretched=froth*vec2(.95,1.41);
+  float patches=noise(stretched*.62+.39*n);
   float fizz=.5;
   if(cells>.001)fizz=mix(.5,noise(stretched*7.6+curl*2.),cells);
   float fine=.5;
   if(bubblesDetail>.001)fine=mix(.5,noise(froth*28.+2.*fizz),bubblesDetail);
-  float lace=1.-smoothstep(.04,.23,abs(fizz-.5+.6*(fine-.5)));
-  float coverage=foam+.46*(curl-.5)+.19*(n-.5)+.19*(fine-.5)+.13*lace*cells;
-  float aeratedEdge=smoothstep(.09,.58,foam);
-  f=smoothstep(.57,.99,coverage);
-  float lit=clamp(.52+.44*dot(N,lightDir)+.18*(n-.5)+.21*(fizz-.5)+.22*(fine-.5),0.,1.);
-  vec3 bubbles=mix(vec3(.43,.65,.68),vec3(1.,1.,.985),lit+.20*roller);
-  c=mix(c,vec3(.27,.62,.57),aeratedEdge*(.25+.22*curl)*(1.-f));
+  float coverage=foam+mix(.64*(patches-.5),.41*(curl-.5),collapse)+.18*(fizz-.5);
+  float aging=smoothstep(2.2,10.,whitewaterAge)*(1.-collapse);
+  f=smoothstep(.48+.19*aging,.94+.11*aging,coverage);
+  float lit=clamp(.56+.49*dot(N,lightDir)+.34*(curl-.5)*collapse
+                 +.21*(fizz-.5)+.18*(fine-.5),0.,1.);
+  vec3 bubbles=mix(vec3(.49,.68,.73),vec3(.99,1.,.985),min(1.,lit+.19*collapse));
+  float aeratedEdge=smoothstep(.10,.55,foam)*(1.-f);
+  c=mix(c,vec3(.30,.56,.57),aeratedEdge*(.20+.23*patches));
+  // Two warped contours form branching foam veins with open water between them.
+  float weave=noise(stretched*2.25+.95*patches)+.15*(n-.5);
+  float width=max(.035,min(.16,foamFootprint*1.9));
+  float lace=1.-smoothstep(.027,.057+width,abs(weave-.49));
+  float specks=smoothstep(.54,.81,patches+.18*(fizz-.5));
+  float filmVeil=foamFilm*(.57*lace+.31*specks)*(1.-f)*mix(.40,1.,patches);
+  c=mix(c,vec3(.74,.84,.85),filmVeil);
   c=mix(c,bubbles,f);
  }
  c*=mix(vec3(.15,.22,.36),vec3(1.),day);
@@ -1736,7 +1823,7 @@ breakerSpray.frustumCulled=false;scene.add(breakerSpray);
 const breakerBounds=new T.Box3();
 function cullBreakerSpray(u){
  // Include the full launch strip, wind drift, and maximum vertical spray.
- const left=u.br-56,right=u.br+3;
+ const left=u.br-60,right=u.br+3;
  const shoreLeft=shoreZ(u.base+left*u.sl),shoreRight=shoreZ(u.base+right*u.sl);
  breakerBounds.min.set(left,u.tide-3,Math.min(shoreLeft,shoreRight)-16);
  breakerBounds.max.set(right,u.tide+10,Math.max(shoreLeft,shoreRight)+9);
@@ -2230,12 +2317,16 @@ function boardSurface(X,Z,u){
  const shoulder=Math.exp(-((offset/width)**2));
  const envelope=smooth(Z,-143,-131)*side*(shoulder+(1-shoulder)*.67*bore);
  const waveWidth=d<0?u.steep+bore*1.6:7.6+bore*3.8;
- const level=Math.exp(-((d/waveWidth)**2))*(1-smooth(Math.abs(d+bend),.33*span,.49*span))
-  *envelope*(1-.45*smooth(-offset,0,11));
  const age=Math.max(0,-offset)/u.fall;
- const front=-(u.steep+1.55)*(1-Math.exp(-.26*age*age));
- const radius=.48+.21*u.H;
- const roller=side*smooth(age,0,.82)*Math.exp(-.087*age-((d-front)/radius)**2);
+ // Match the rendered mean face as it collapses under the board.
+ const residual=1-.55*smooth(age,.46,2.32);
+ const level=Math.exp(-((d/waveWidth)**2))*(1-smooth(Math.abs(d+bend),.33*span,.49*span))
+  *envelope*(1-.45*smooth(-offset,0,11))*residual;
+ const front=spillReach(age,u.H,u.steep);
+ const lobeScale=smooth(age,.08,1.1)*Math.exp(-.025*age)*Math.min(1.45,.69+.25*u.H);
+ const edge=d-front+lobeScale*.26*sin(1.14*offset+3.1*age-2.3*u.t);
+ const radius=(.48+.21*u.H)*(edge>0?1.46:1);
+ const roller=side*smooth(age,0,.82)*Math.exp(-.087*age-(edge/radius)**2);
  const beach=Z+146+2.7*sin(X*.029)+1.25*sin(X*.092)+u.tide/.132;
  const swash=.115*1.3*sin(u.t*1.7+.31*X)*(1-smooth(Math.abs(beach),0,7));
  const ripple=.055*sin(.83*X+.6*Z+1.6*u.t)*sin(.4*Z-u.t)+.08*sin(Z*.5+X*.25+u.t);
@@ -2279,7 +2370,7 @@ function frame(dt){
  }}
  lightScene();sandUniform.value=tide*.3048;
  const rough=surfaceRoughness(+$('clock').value,kt,wind());
- let u={peel:peelSpeed(),screenY:renderer.domElement.height*.5,fall:fallTime()*peelSpeed(),t:time*movement,H,rough,sl:slope(),base:baseZ(),peeling:waveSpacing()*peelSpeed()/speed(),br:peak(),chop:kt,windDir:(dir-250)*rad,period,tide:tide*.3048,steep};
+ let u={foamDrift:breakerFlow(H,1,tide*.3048).waterSpeed,peel:peelSpeed(),screenY:renderer.domElement.height*.5,fall:fallTime()*peelSpeed(),t:time*movement,H,rough,sl:slope(),base:baseZ(),peeling:waveSpacing()*peelSpeed()/speed(),br:peak(),chop:kt,windDir:(dir-250)*rad,period,tide:tide*.3048,steep};
  for(let k in u)uniforms[k].value=u[k];
  water.position.set(x,0,z);
  const surface=boardSurface(x,z,u);
@@ -2361,7 +2452,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();cullBreakerSpray(u);sky.position.copy(camera.position);renderMainView()
 }
-const GAME_VERSION='V47';
+const GAME_VERSION='V49';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
