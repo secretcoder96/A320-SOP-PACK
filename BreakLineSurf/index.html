@@ -951,8 +951,11 @@ for(let i=-265;i<210;i+=1.85){
 // A separate seed keeps the original palm and building layout stable.
 let botanySeed=1977;
 function leafRand(){botanySeed=botanySeed*16807%2147483647;return botanySeed/2147483647}
-const palmGeo=new T.BufferGeometry(),fronds=[],tints=[],flex=[];
+const foliageSections=new Map(),foliageSpan=90;
 function blade(a,b,c,color,f=0){
+ const section=Math.floor((a[0]+b[0]+c[0])/(3*foliageSpan));
+ if(!foliageSections.has(section))foliageSections.set(section,{fronds:[],tints:[],flex:[]});
+ const {fronds,tints,flex}=foliageSections.get(section);
  fronds.push(...a,...b,...c);
  const rgb=new T.Color(color);
  for(const k of [.72,.93,1.09])tints.push(rgb.r*k,rgb.g*k,rgb.b*k);
@@ -1023,11 +1026,6 @@ for(let X=-335;X<355;X+=1.47){
   if(i%7===0&&sin(X*.18)>.38)blade([x0,y+.17,z0+.31],[x0+.16,y+.23,z0+.39],[x0+.04,y+.36,z0+.38],i%2?0xe67b52:0xf7b04c,.12);
  }
 }
-palmGeo.setAttribute('position',new T.Float32BufferAttribute(fronds,3));
-palmGeo.setAttribute('color',new T.Float32BufferAttribute(tints,3));
-palmGeo.setAttribute('flex',new T.Float32BufferAttribute(flex,1));
-palmGeo.computeVertexNormals();
-fronds.length=tints.length=flex.length=0;
 const windBend={value:new T.Vector3()};
 const leaves=new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.87});
 leaves.onBeforeCompile=s=>{
@@ -1037,7 +1035,64 @@ leaves.onBeforeCompile=s=>{
  transformed.xz+=flex*air*bend.xy;
  transformed.y+=flex*.06*sin(position.x+bend.z*2.3);`);
 };
-scene.add(new T.Mesh(palmGeo,leaves));
+const foliageRanges=[];
+const foliagePositions=[],foliageColors=[],foliageFlex=[];
+for(const {fronds,tints,flex} of foliageSections.values()){
+ const start=foliageFlex.length,bounds=new T.Box3();
+ const point=new T.Vector3();
+ for(let i=0;i<flex.length;i++){
+  const offset=i*3;
+  point.fromArray(fronds,offset);
+  bounds.expandByPoint(point);
+  foliagePositions.push(fronds[offset],fronds[offset+1],fronds[offset+2]);
+  foliageColors.push(tints[offset],tints[offset+1],tints[offset+2]);
+  foliageFlex.push(flex[i]);
+ }
+ bounds.expandByScalar(2);
+ foliageRanges.push({start,end:foliageFlex.length,bounds});
+}
+foliageSections.clear();
+const foliageAttributes=new T.BufferGeometry();
+foliageAttributes.setAttribute('position',new T.Float32BufferAttribute(foliagePositions,3));
+foliageAttributes.setAttribute('color',new T.Float32BufferAttribute(foliageColors,3));
+foliageAttributes.setAttribute('flex',new T.Float32BufferAttribute(foliageFlex,1));
+foliageAttributes.computeVertexNormals();
+const foliageVertexCount=foliageFlex.length;
+foliagePositions.length=foliageColors.length=foliageFlex.length=0;
+function makeFoliageView(){
+ const geometry=new T.BufferGeometry();
+ for(const [name,attribute] of Object.entries(foliageAttributes.attributes))geometry.setAttribute(name,attribute);
+ const indices=new T.BufferAttribute(new Uint32Array(foliageVertexCount),1).setUsage(T.DynamicDrawUsage);
+ geometry.setIndex(indices);
+ const mesh=new T.Mesh(geometry,leaves);
+ mesh.frustumCulled=false;
+ scene.add(mesh);
+ return {mesh,indices,mask:-1};
+}
+const foliageMain=makeFoliageView(),foliageMirror=makeFoliageView();
+const foliageFrustum=new T.Frustum(),foliageMatrix=new T.Matrix4();
+function prepareFoliage(view,camera){
+ foliageMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+ foliageFrustum.setFromProjectionMatrix(foliageMatrix);
+ let mask=0;
+ for(let i=0;i<foliageRanges.length;i++){
+  if(renderer.shadowMap.needsUpdate||foliageFrustum.intersectsBox(foliageRanges[i].bounds))mask|=1<<i;
+ }
+ if(mask===view.mask)return;
+ view.mask=mask;
+ let write=0;
+ for(let i=0;i<foliageRanges.length;i++){
+  if(!(mask&(1<<i)))continue;
+  const {start,end}=foliageRanges[i];
+  for(let vertex=start;vertex<end;vertex++)view.indices.array[write++]=vertex;
+ }
+ view.mesh.geometry.setDrawRange(0,write);
+ if(write){
+  view.indices.clearUpdateRanges();
+  view.indices.addUpdateRange(0,write);
+  view.indices.needsUpdate=true;
+ }
+}
 // The Strand, beach access and low planting beds.
 box(0x998c7e,0,4.13,-180,1100,.18,7.8);
 for(const Z of [-176.15,-183.8])box(0xe1d6bd,0,4.26,Z,1100,.23,.32);
@@ -1288,6 +1343,8 @@ for(const m of scene.children)if(m.isMesh&&m!==sky){
  m.receiveShadow=true;m.castShadow=m.material!==sandMat&&!m.material.transparent;
  m.layers.enable(1);
 }
+foliageMain.mesh.layers.set(0);
+foliageMirror.mesh.layers.set(1);
 let lastSun=-1;
 const uniforms={};
 for(let name of ['peeling','rough','t','H','sl','base','br','chop','windDir','period','tide','steep'])uniforms[name]={value:0};
@@ -1398,6 +1455,7 @@ const coastDetail=coastReflectionMeshes.filter(({mesh})=>coastDetailRadii.has(me
  .map(entry=>({...entry,radius:coastDetailRadii.get(entry.mesh),coarse:false}));
 const coastDepthCenter=new T.Vector3();
 function renderMainView(){
+ prepareFoliage(foliageMain,camera);
  const pixelsPerRadian=renderer.domElement.height*.5*camera.projectionMatrix.elements[5];
  const useDetailLevels=!renderer.shadowMap.needsUpdate;
  if(useDetailLevels)for(const entry of coastDetail){
@@ -1440,6 +1498,7 @@ function reflectCoast(tide){
  mirror.updateProjectionMatrix();mirror.updateMatrixWorld();
  uniforms.mirrorVP.value.multiplyMatrices(mirror.projectionMatrix,mirror.matrixWorldInverse);
  mirror.layers.set(1);
+ prepareFoliage(foliageMirror,mirror);
  // Exclude rider and ocean by rendering the coast layer alone.
 
  renderer.setRenderTarget(reflection);renderer.setClearColor(0x000000,0);
@@ -2302,7 +2361,7 @@ function frame(dt){
  uniforms.boardPose.value.set(p.x,p.z,cos(course),sin(course));
  reflectCoast(u.tide);cullOcean();cullBreakerSpray(u);sky.position.copy(camera.position);renderMainView()
 }
-const GAME_VERSION='V45';
+const GAME_VERSION='V47';
 const performanceOverlay=$('perfHud');
 const perfToggle=$('perfToggle');
 const METRICS_WINDOW_MS=5000;
